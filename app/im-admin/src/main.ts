@@ -7,6 +7,9 @@ import { createPinia } from 'pinia'
 import App from './App.vue'
 import router from './router'
 import { setupAutoHideScrollbar } from './utils/autoHideScrollbar'
+// Imperative feedback APIs are imported explicitly, so their styles must be too.
+import 'element-plus/es/components/message/style/css'
+import 'element-plus/es/components/message-box/style/css'
 import './style.css'
 
 setupAutoHideScrollbar()

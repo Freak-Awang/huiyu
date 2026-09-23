@@ -3,31 +3,46 @@
   <div class="login-container">
     <el-card class="login-card">
       <template #header>
-        <h2 class="login-title">绘语管理后台</h2>
+        <div class="login-brand">
+          <el-icon :size="28">
+            <ChatLineSquare />
+          </el-icon>
+          <span>
+            灵绘 IM
+          </span>
+        </div>
+        <h1 class="login-title">
+          登录管理后台
+        </h1>
+        <p class="login-subtitle">
+          使用管理员账号，进入企业管理工作空间。
+        </p>
       </template>
       <el-form
         ref="formRef"
         :model="form"
         :rules="rules"
-        label-width="0"
+        label-position="top"
         size="large"
         @keyup.enter="handleLogin"
       >
-        <el-form-item prop="username">
+        <el-form-item label="账号" prop="username">
           <el-input
             v-model="form.username"
+            autocomplete="username"
             placeholder="请输入用户名"
             :prefix-icon="User"
-          />
+            />
         </el-form-item>
-        <el-form-item prop="password">
+        <el-form-item label="密码" prop="password">
           <el-input
             v-model="form.password"
+            autocomplete="current-password"
             type="password"
             placeholder="请输入密码"
             show-password
             :prefix-icon="Lock"
-          />
+            />
         </el-form-item>
         <el-form-item>
           <el-checkbox v-model="rememberAccount" label="记住账号" />
@@ -50,7 +65,7 @@
 <script setup lang="ts">
 import { reactive, ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { User, Lock } from '@element-plus/icons-vue'
+import { User, Lock, ChatLineSquare } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
 import { useAuthStore } from '../stores/auth'
@@ -85,7 +100,7 @@ onMounted(() => {
 /** 提交登录：校验表单后调用 authStore.login，成功则跳转首页 */
 async function handleLogin() {
   const valid = await formRef.value?.validate().catch(() => false)
-  if (!valid) return
+  if (!valid || loading.value) return
 
   loading.value = true
   try {
@@ -106,21 +121,11 @@ async function handleLogin() {
 </script>
 
 <style scoped>
-.login-container {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 100vh;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-}
-
-.login-card {
-  width: 400px;
-}
-
-.login-title {
-  text-align: center;
-  margin: 0;
-  color: #303133;
-}
+.login-container { display: flex; align-items: center; justify-content: center; min-height: 100vh; background: var(--color-bg-page); padding: 24px; }
+.login-card { width: 440px; max-width: 100%; }
+.login-card :deep(.el-card__header) { border-bottom: 0; padding: 32px 32px 0; }
+.login-card :deep(.el-card__body) { padding: 24px 32px 16px; }
+.login-brand { display: flex; align-items: center; gap: 12px; color: var(--color-primary); font-size: 20px; font-weight: 600; margin-bottom: 32px; }
+.login-title { font-size: 24px; line-height: 32px; }
+.login-subtitle { color: var(--color-text-secondary); margin-top: 8px; font-size: 12px; }
 </style>

@@ -88,6 +88,7 @@ public class DeptServiceImpl implements DeptService {
         vo.setName(dept.getName());
         vo.setParentId(dept.getParentId());
         vo.setSortOrder(dept.getSortOrder());
+        vo.setStatus(dept.getStatus());
         return vo;
     }
 }

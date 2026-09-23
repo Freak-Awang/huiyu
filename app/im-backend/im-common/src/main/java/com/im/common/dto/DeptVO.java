@@ -18,5 +18,7 @@ public class DeptVO {
 
     private Integer sortOrder; // 同级排序号
 
+    private Integer status; // 部门状态，与管理端编辑表单保持一致
+
     private List<DeptVO> children; // 子部门列表
 }

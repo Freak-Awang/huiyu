@@ -22,8 +22,14 @@ const router = createRouter({
             name: 'Layout',
             component: () => import('../views/Layout.vue'),
             meta: { requiresAuth: true },
-            redirect: '/users',
+            redirect: '/overview',
             children: [
+                {
+                    path: 'overview',
+                    name: 'Overview',
+                    component: () => import('../views/Overview.vue'),
+                    meta: { requiresAuth: true, title: '概览' },
+                },
                 {
                     path: 'users',
                     name: 'UserManage',
@@ -34,13 +40,13 @@ const router = createRouter({
                     path: 'depts',
                     name: 'DeptManage',
                     component: () => import('../views/DeptManage.vue'),
-                    meta: { requiresAuth: true, title: '部门管理' },
+                    meta: { requiresAuth: true, title: '组织架构' },
                 },
                 {
                     path: 'releases',
                     name: 'ReleaseManage',
                     component: () => import('../views/ReleaseManage.vue'),
-                    meta: { requiresAuth: true, title: '版本发布' },
+                    meta: { requiresAuth: true, title: '客户端版本' },
                 },
             ],
         },

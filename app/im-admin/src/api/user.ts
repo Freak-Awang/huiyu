@@ -25,6 +25,21 @@ export interface UserData {
     status: number
 }
 
+export interface UserRecord extends UserData {
+    id: number
+    deptName?: string
+    createTime?: string
+    avatar?: string
+}
+
+/** 部门成员接口返回完整列表，因此由组织架构页本地搜索和分页。 */
+export async function getDeptMembers(deptId: number) {
+    const response = await client.get('/api/users/list', { params: { deptId } })
+    return (response.data ?? []).map((user: UserData & { userId: number; deptName?: string }) => ({
+        ...user, id: user.userId,
+    })) as UserRecord[]
+}
+
 /**
  * 分页查询用户列表
  * GET /api/admin/users/page

@@ -33,6 +33,14 @@ export interface ReleasePackage {
     createTime?: string
 }
 
+export interface UpdateStatistics {
+    trackedDevices: number
+    installSuccessCount: number
+    installFailedCount: number
+    installSuccessRate: number | null
+    versionDistribution?: { version: string; deviceCount: number }[]
+}
+
 /** 灰度策略配置 */
 export interface GrayStrategyPayload {
     strategyType: 'all' | 'gray' | 'whitelist'
@@ -113,5 +121,5 @@ export function saveGrayStrategy(id: number, payload: GrayStrategyPayload) {
  * GET /api/admin/update/statistics
  */
 export function getUpdateStatistics() {
-    return client.get('/api/admin/update/statistics')
+    return client.get<UpdateStatistics>('/api/admin/update/statistics')
 }

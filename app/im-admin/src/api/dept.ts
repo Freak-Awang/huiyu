@@ -13,6 +13,15 @@ export interface DeptData {
     status: number
 }
 
+export interface DeptNode extends DeptData {
+    id: number
+    children?: DeptNode[]
+}
+
+export function flattenDepartments(nodes: DeptNode[]): DeptNode[] {
+    return nodes.flatMap(node => [node, ...flattenDepartments(node.children ?? [])])
+}
+
 /**
  * 获取部门树
  * GET /api/admin/depts/tree
