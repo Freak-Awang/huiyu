@@ -99,7 +99,7 @@ class UserServiceImplTest {
         user.setPassword("encoded-secret");
         user.setStatus(1);
         when(userMapper.selectById(10L)).thenReturn(user);
-        when(sessionManager.getOnlineUserIds()).thenReturn(Set.of(10L, 20L)); // 2 个在线用户
+        when(sessionManager.getConnectedUserIds()).thenReturn(Set.of(10L, 20L)); // 2 个在线用户
 
         userService.updateProfile(10L, "张三", "a@example.com", "13800138000", "保持专注");
 
@@ -121,7 +121,7 @@ class UserServiceImplTest {
         SysUser user = new SysUser();
         user.setId(10L);
         when(userMapper.selectById(10L)).thenReturn(user);
-        when(sessionManager.getOnlineUserIds()).thenReturn(Set.of(20L));
+        when(sessionManager.getConnectedUserIds()).thenReturn(Set.of(20L));
 
         UserProfileVO saved = userService.updateAvatar(10L, "/api/files/download/99");
 
@@ -141,7 +141,7 @@ class UserServiceImplTest {
         saved.setId(10L);
         saved.setNickname("新昵称");
         when(userMapper.selectById(10L)).thenReturn(saved); // reload 最新记录
-        when(sessionManager.getOnlineUserIds()).thenReturn(Set.of(20L));
+        when(sessionManager.getConnectedUserIds()).thenReturn(Set.of(20L));
 
         SysUser result = userService.update(patch);
 

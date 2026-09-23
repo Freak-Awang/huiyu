@@ -9,6 +9,7 @@ import { isAuthenticationError } from '../api'
 import { getProfile } from '../api/user'
 import { toServerUrl } from '../config/runtime'
 import { useUserProfileStore } from './userProfiles'
+import { usePresenceStore } from './presence'
 
 /**
  * 当前登录用户信息。
@@ -68,6 +69,7 @@ export const useAuthStore = defineStore('auth', () => {
     const loginGeneration = ++generation
     const res = await loginApi(username, password)
     if (loginGeneration !== generation) return
+    usePresenceStore().reset()
     const data = res.data
     token.value = data.token
     localStorage.setItem('token', data.token)
@@ -112,6 +114,7 @@ export const useAuthStore = defineStore('auth', () => {
     token.value = ''
     user.value = null
     useUserProfileStore().clear()
+    usePresenceStore().reset()
     localStorage.removeItem('token')
     localStorage.removeItem('imCurrentUserId')
     authState.value = 'unauthenticated'

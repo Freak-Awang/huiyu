@@ -37,10 +37,15 @@ public class WebSocketHandshakeInterceptor implements HandshakeInterceptor {
             HttpServletRequest httpRequest = servletRequest.getServletRequest();
             String ticket = httpRequest.getParameter("ticket"); // URL query: ?ticket=xxx
             // consume 是一次性的：读取 Redis 中的 ticket 并立即删除，防止重放
-            Long userId = ticketService.consume(ticket);
-            if (userId != null) {
+            WebSocketTicketService.Authorization authorization = ticketService.consume(ticket);
+            if (authorization != null) {
                 // 将 userId 注入 Session attributes，后续 Handler 可直接读取
-                attributes.put("userId", userId);
+                attributes.put("userId", authorization.userId());
+                attributes.put("authorization", authorization);
+                attributes.put("presenceProtocol", "2".equals(httpRequest.getParameter("presenceProtocol")));
+                String clientId = httpRequest.getParameter("clientId");
+                attributes.put("clientId", clientId != null && clientId.matches("[a-zA-Z0-9_-]{1,80}") ? clientId : "legacy");
+                attributes.put("deviceType", "desktop".equals(httpRequest.getParameter("deviceType")) ? "desktop" : "web");
                 return true;
             }
         }

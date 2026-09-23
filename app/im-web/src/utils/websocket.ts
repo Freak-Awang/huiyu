@@ -10,6 +10,18 @@
  */
 import { getWsBaseUrl } from '../config/runtime'
 
+function presenceClientId(): string {
+  const fallback = `client-${crypto.randomUUID()}`
+  try {
+    const saved = localStorage.getItem('imPresenceClientId')
+    if (saved && /^[a-zA-Z0-9_-]{1,80}$/.test(saved)) return saved
+    localStorage.setItem('imPresenceClientId', fallback)
+  } catch {
+    // Storage may be unavailable. This ID is metadata, never an online-state cache.
+  }
+  return fallback
+}
+
 export interface WsMessage {
   cmd: string
   seq: number
@@ -43,9 +55,11 @@ export class WebSocketManager {
   private readonly stableConnectionDelay = 10000
   private intentionalClose = false              // 是否主动断开（主动断开不重连）
   private generation = 0                        // 连接代际，防止过期连接回调
+  private connectionAttempt = 0
   private readonly subscribers = new Map<string, Set<MessageHandler>>()
   private readonly connectionSubscribers = new Set<ConnectionHandler>()
   private readonly pendingRequests = new Map<number, PendingRequest>()
+  private readonly clientId = presenceClientId()
 
   /**
    * @param ticketProvider - 异步获取认证 ticket 的函数
@@ -73,14 +87,15 @@ export class WebSocketManager {
    */
   private async doConnect(generation: number) {
     if (this.intentionalClose || generation !== this.generation) return
+    const attempt = ++this.connectionAttempt
     this.clearReconnectTimer()
     this.disposeSocket()
 
     try {
       const ticket = await this.ticketProvider()
-      if (this.intentionalClose || generation !== this.generation) return
+      if (this.intentionalClose || generation !== this.generation || attempt !== this.connectionAttempt) return
       const separator = getWsBaseUrl().includes('?') ? '&' : '?'
-      const url = `${getWsBaseUrl()}${separator}ticket=${encodeURIComponent(ticket)}`
+      const url = `${getWsBaseUrl()}${separator}ticket=${encodeURIComponent(ticket)}&presenceProtocol=2&clientId=${this.clientId}&deviceType=${window.imDesktop ? 'desktop' : 'web'}`
       const socket = new WebSocket(url)
       this.ws = socket
 
@@ -100,6 +115,7 @@ export class WebSocketManager {
       }
 
       socket.onmessage = (event) => {
+        if (socket !== this.ws || generation !== this.generation) return
         try {
           const msg: WsMessage = JSON.parse(event.data)
           if (msg.cmd === 'PONG') {
@@ -141,6 +157,7 @@ export class WebSocketManager {
         console.error('WebSocket 错误:', err)
       }
     } catch {
+      if (this.intentionalClose || generation !== this.generation || attempt !== this.connectionAttempt) return
       console.warn('获取 WebSocket ticket 失败，将自动重试')
       this.connectionHandler?.(false)
       if (!this.intentionalClose) this.scheduleReconnect()

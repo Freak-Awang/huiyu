@@ -1,7 +1,11 @@
 package com.im.server.websocket;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.im.common.entity.SysUser;
+import com.im.common.util.JwtUtil;
 import com.im.server.mapper.UserMapper;
+import com.im.server.security.TokenAuthenticationService;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
@@ -9,70 +13,60 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.Base64;
 
-/**
- * WebSocket 一次性票据服务，用于 WebSocket 握手阶段的安全鉴权。
- *
- * <p>设计意图：</p>
- * <ul>
- *   <li>客户端先通过 HTTP 登录获取 JWT，再用 JWT 调用本服务的 issue 接口获取一次性 ticket。</li>
- *   <li>ticket 为 32 字节安全随机数经 Base64URL 编码，存储在 Redis 中，TTL 30 秒。</li>
- *   <li>WebSocket 连接时将 ticket 作为 URL 参数传入，握手拦截器调用 consume 进行校验。</li>
- *   <li>consume 使用 Redis 的 getAndDelete 原子操作，确保 ticket 只能使用一次，防止重放攻击。</li>
- *   <li>消费时还会校验用户是否存在且状态正常（status=1），已禁用/删除的用户无法建立连接。</li>
- * </ul>
- */
+/** One-use tickets bind the socket to a login, without persisting or logging its raw JWT. */
 @Service
 public class WebSocketTicketService {
+    public record Authorization(Long userId, int tokenVersion, String revocationKey, long expiresAt) { }
+    private static final String PREFIX = "ws-ticket:";
+    private static final Duration TTL = Duration.ofSeconds(30);
+    private final SecureRandom random = new SecureRandom();
+    private final StringRedisTemplate redis;
+    private final UserMapper users;
+    private final JwtUtil jwt;
+    private final TokenAuthenticationService authentication;
+    private final ObjectMapper json;
 
-    private static final String PREFIX = "ws-ticket:"; // Redis 键前缀
-    private static final Duration TTL = Duration.ofSeconds(30); // ticket 有效期 30 秒
-
-    private final SecureRandom secureRandom = new SecureRandom();
-    private final StringRedisTemplate redisTemplate;
-    private final UserMapper userMapper;
-
-    public WebSocketTicketService(StringRedisTemplate redisTemplate, UserMapper userMapper) {
-        this.redisTemplate = redisTemplate;
-        this.userMapper = userMapper;
+    public WebSocketTicketService(StringRedisTemplate redis, UserMapper users, JwtUtil jwt,
+                                  TokenAuthenticationService authentication, ObjectMapper json) {
+        this.redis = redis;
+        this.users = users;
+        this.jwt = jwt;
+        this.authentication = authentication;
+        this.json = json;
     }
 
-    /**
-     * 签发一次性 ticket：生成 32 字节安全随机数 → Base64URL 编码 → 存入 Redis（key=ws-ticket:xxx, value=userId, TTL=30s）。
-     *
-     * @param userId 已认证的用户 ID
-     * @return Base64URL 编码的 ticket 字符串
-     */
-    public String issue(Long userId) {
+    public String issue(Long userId, String token) {
+        var current = authentication.authenticate(token);
+        if (!current.userId().equals(userId)) throw new IllegalArgumentException("Ticket identity mismatch");
+        Authorization authorization = new Authorization(userId, current.tokenVersion(),
+                authentication.revocationKey(token), jwt.getExpiresAt(token));
         byte[] bytes = new byte[32];
-        secureRandom.nextBytes(bytes);
+        random.nextBytes(bytes);
         String ticket = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-        redisTemplate.opsForValue().set(PREFIX + ticket, String.valueOf(userId), TTL);
+        try { redis.opsForValue().set(PREFIX + ticket, json.writeValueAsString(authorization), TTL); }
+        catch (JsonProcessingException e) { throw new IllegalStateException("Cannot encode ticket authorization", e); }
         return ticket;
     }
 
-    /**
-     * 消费（校验并销毁）ticket：长度校验 → Redis getAndDelete（原子操作，一次性消费）→ 用户状态校验。
-     *
-     * @param ticket URL 参数中的 ticket 字符串
-     * @return 校验通过返回 userId，失败返回 null
-     */
-    public Long consume(String ticket) {
-        // 长度校验：Base64URL 编码 32 字节约 43 字符，范围放宽到 40~64
-        if (ticket == null || ticket.length() < 40 || ticket.length() > 64) {
-            return null;
-        }
-        // getAndDelete 是原子的：读取后立即删除，确保 ticket 只能被消费一次
-        String value = redisTemplate.opsForValue().getAndDelete(PREFIX + ticket);
-        if (value == null) {
-            return null;
-        }
+    public Authorization consume(String ticket) {
+        if (ticket == null || ticket.length() < 40 || ticket.length() > 64) return null;
+        String value = redis.opsForValue().getAndDelete(PREFIX + ticket);
+        if (value == null) return null;
         try {
-            Long userId = Long.parseLong(value);
-            // 校验用户是否存在且状态正常（status=1）
-            SysUser user = userMapper.selectById(userId);
-            return user != null && Integer.valueOf(1).equals(user.getStatus()) ? userId : null;
-        } catch (NumberFormatException e) {
+            Authorization authorization = json.readValue(value, Authorization.class);
+            return isValid(authorization) ? authorization : null;
+        } catch (JsonProcessingException e) {
+            // Pre-upgrade tickets only contained a user ID. A fresh ticket is required.
             return null;
         }
+    }
+
+    public boolean isValid(Authorization authorization) {
+        if (authorization == null || authorization.userId() == null || authorization.revocationKey() == null
+                || authorization.expiresAt() <= System.currentTimeMillis()
+                || Boolean.TRUE.equals(redis.hasKey(authorization.revocationKey()))) return false;
+        SysUser user = users.selectById(authorization.userId());
+        return user != null && Integer.valueOf(1).equals(user.getStatus())
+                && (user.getTokenVersion() == null ? 0 : user.getTokenVersion()) == authorization.tokenVersion();
     }
 }

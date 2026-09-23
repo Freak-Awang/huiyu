@@ -35,25 +35,29 @@ public class WebSocketSessionManager {
      * 注册 session：若该用户首次连接则创建新的 Set，后续连接追加到已有 Set。
      */
     public void addSession(Long userId, WebSocketSession session) {
-        sessions.computeIfAbsent(userId, ignored -> ConcurrentHashMap.newKeySet()).add(session);
+        sessions.compute(userId, (id, existing) -> {
+            Set<WebSocketSession> next = existing == null ? ConcurrentHashMap.newKeySet() : existing;
+            next.add(session);
+            return next;
+        });
     }
 
     /**
      * 移除 session。
      *
-     * @return true 表示这是该用户最后一个活跃 session（需要清理 Redis 在线标记）；
+     * @return true 表示这是该用户在当前节点的最后一个 session；不用于推导 Presence。
      *         false 表示用户仍有其他活跃 session 或 session 不存在。
      */
     public boolean removeSession(Long userId, WebSocketSession session) {
-        Set<WebSocketSession> userSessions = sessions.get(userId);
-        if (userSessions == null || !userSessions.remove(session)) {
-            return false;
-        }
-        if (userSessions.isEmpty()) {
-            sessions.remove(userId, userSessions); // 无剩余 session，彻底清理
-            return true;
-        }
-        return false;
+        java.util.concurrent.atomic.AtomicBoolean removedLast = new java.util.concurrent.atomic.AtomicBoolean();
+        sessions.computeIfPresent(userId, (id, existing) -> {
+            if (existing.remove(session) && existing.isEmpty()) {
+                removedLast.set(true);
+                return null;
+            }
+            return existing;
+        });
+        return removedLast.get();
     }
 
     /**
@@ -65,17 +69,28 @@ public class WebSocketSessionManager {
     }
 
     /**
-     * 获取当前所有在线用户 ID 的快照。
+     * 当前节点有连接的用户，只用于消息路由；不是全局 Presence。
      */
-    public Set<Long> getOnlineUserIds() {
+    public Set<Long> getConnectedUserIds() {
         return Set.copyOf(sessions.keySet());
     }
 
     /**
-     * 判断用户是否在线（至少有 1 个活跃 session）。
+     * 当前节点是否有可路由连接。在线状态必须通过 PresenceService 查询。
      */
-    public boolean isOnline(Long userId) {
+    public boolean hasLocalSessions(Long userId) {
         return sessions.containsKey(userId);
+    }
+
+    public void closeSessionsForToken(Long userId, String revocationKey) {
+        for (WebSocketSession session : getSessions(userId)) {
+            Object value = session.getAttributes().get("authorization");
+            if (value instanceof WebSocketTicketService.Authorization authorization
+                    && authorization.revocationKey().equals(revocationKey)) {
+                try { session.close(); }
+                catch (IOException e) { log.warn("Failed to close login session={}", session.getId(), e); }
+            }
+        }
     }
 
     /**
@@ -116,8 +131,10 @@ public class WebSocketSessionManager {
                 if (session.isOpen()) {
                     session.sendMessage(new TextMessage(message));
                 }
-            } catch (IOException e) {
+            } catch (IOException | IllegalStateException e) {
                 log.error("Failed to send message to session={}", session.getId(), e);
+                try { session.close(org.springframework.web.socket.CloseStatus.SERVER_ERROR); }
+                catch (IOException closeError) { log.warn("Failed to close unwritable session={}", session.getId(), closeError); }
             }
         }
     }

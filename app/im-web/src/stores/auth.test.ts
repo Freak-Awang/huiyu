@@ -9,6 +9,7 @@ vi.mock('../api', () => ({
 import { useAuthStore } from './auth'
 import { getProfile } from '../api/user'
 import { login, logout, refreshSession } from '../api/auth'
+import { usePresenceStore } from './presence'
 
 const validProfile = { data: { userId: '42', username: 'test', nickname: '用户' } } as any
 const unauthorized = { response: { status: 401 } }
@@ -24,6 +25,18 @@ beforeEach(() => {
   })
 })
 describe('session bootstrap', () => {
+  it('clears presence on logout and on direct login to another account', async () => {
+    const presence = usePresenceStore()
+    const auth = useAuthStore()
+    presence.applySnapshot({ users: { '7': 'ONLINE' }, timestamp: 1, version: 1 })
+    await auth.logout()
+    expect(presence.presenceMap).toEqual({})
+    presence.applySnapshot({ users: { '7': 'ONLINE' }, timestamp: 2, version: 2 })
+    vi.mocked(login).mockResolvedValue({ data: { token: 'new', userId: '8', username: 'second' } } as Awaited<ReturnType<typeof login>>)
+    await auth.login('second', 'password')
+    expect(presence.presenceMap).toEqual({})
+    expect(presence.phase).toBe('unknown')
+  })
   it('settles unauthenticated without credentials and does not call the server', async () => {
     const auth = useAuthStore()
     expect(auth.authState).toBe('initializing')

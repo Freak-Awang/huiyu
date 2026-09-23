@@ -16,6 +16,19 @@ import static org.mockito.Mockito.when;
  * isOnline 方法，覆盖多端登录场景。</p>
  */
 class WebSocketSessionManagerTest {
+    @Test
+    void logoutOnlyClosesSocketsOfThatLogin() throws Exception {
+        WebSocketSessionManager manager = new WebSocketSessionManager();
+        WebSocketSession first = openSession("first"), second = openSession("second");
+        when(first.getAttributes()).thenReturn(java.util.Map.of("authorization",
+                new WebSocketTicketService.Authorization(10L, 0, "first-login", Long.MAX_VALUE)));
+        when(second.getAttributes()).thenReturn(java.util.Map.of("authorization",
+                new WebSocketTicketService.Authorization(10L, 0, "second-login", Long.MAX_VALUE)));
+        manager.addSession(10L, first); manager.addSession(10L, second);
+        manager.closeSessionsForToken(10L, "first-login");
+        verify(first).close();
+        org.mockito.Mockito.verify(second, org.mockito.Mockito.never()).close();
+    }
 
     /**
      * 验证同一用户两个 session 都收到 sendToUser 的消息，且 getSessions 返回全部 session，
@@ -34,7 +47,7 @@ class WebSocketSessionManagerTest {
         assertThat(manager.getSessions(10L)).containsExactlyInAnyOrder(first, second);
         verify(first).sendMessage(new TextMessage("payload"));
         verify(second).sendMessage(new TextMessage("payload"));
-        assertThat(manager.isOnline(10L)).isTrue();
+        assertThat(manager.hasLocalSessions(10L)).isTrue();
     }
 
     /**
@@ -51,9 +64,9 @@ class WebSocketSessionManagerTest {
         manager.addSession(10L, second);
 
         assertThat(manager.removeSession(10L, first)).isFalse(); // 还有第二个 session
-        assertThat(manager.isOnline(10L)).isTrue(); // 仍在线
+        assertThat(manager.hasLocalSessions(10L)).isTrue(); // 仍在线
         assertThat(manager.removeSession(10L, second)).isTrue(); // 最后一个 session
-        assertThat(manager.isOnline(10L)).isFalse(); // 离线
+        assertThat(manager.hasLocalSessions(10L)).isFalse(); // 离线
     }
 
     private WebSocketSession openSession(String id) {

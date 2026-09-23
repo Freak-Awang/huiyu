@@ -122,7 +122,8 @@ import closeIcon from '../assets/icons/小关闭.svg?raw'
 import { uploadAvatar } from '../api/file'
 import { updateProfile, type UserProfile } from '../api/user'
 import { useAuthStore, type UserInfo } from '../stores/auth'
-import { getPresenceLabel, normalizePresenceStatus, type PresenceStatus } from '../utils/presence'
+import { getPresenceLabel } from '../utils/presence'
+import { usePresenceStore } from '../stores/presence'
 
 type ProfileUser = Partial<UserProfile & UserInfo> & {
   id?: string | number
@@ -131,7 +132,6 @@ type ProfileUser = Partial<UserProfile & UserInfo> & {
 
 const props = defineProps<{
   user?: ProfileUser | null
-  presence?: PresenceStatus
 }>()
 
 const emit = defineEmits<{
@@ -140,6 +140,7 @@ const emit = defineEmits<{
 }>()
 
 const authStore = useAuthStore()
+const presenceStore = usePresenceStore()
 const fileInputRef = ref<HTMLInputElement | null>(null) // 头像文件选择 input 引用
 const selectedAvatar = ref<File | null>(null) // 已选择的头像文件
 const avatarObjectUrl = ref('') // 头像预览 Blob URL
@@ -162,7 +163,7 @@ const avatarPreview = computed(() => {
   const url = avatarObjectUrl.value || profileUser.value.avatar || ''
   return url && !avatarLoadFailed.value ? url : ''
 })
-const presenceStatus = computed(() => normalizePresenceStatus(props.presence || (isSelf.value ? 'online' : 'offline'))) // 在线状态
+const presenceStatus = computed(() => presenceStore.getStatus(profileUserId.value))
 const presenceLabel = computed(() => getPresenceLabel(presenceStatus.value))
 
 const form = reactive({
@@ -459,9 +460,7 @@ function revokeAvatarObjectUrl() {
 }
 
 .presence-online { background: var(--presence-online); }
-.presence-busy { background: var(--presence-busy); }
-.presence-away { background: var(--presence-away); }
-.presence-offline { background: var(--presence-offline); }
+.presence-offline, .presence-unknown { background: var(--presence-offline); }
 
 .profile-title h2 {
   margin: 0 0 6px;

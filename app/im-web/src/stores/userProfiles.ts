@@ -1,11 +1,10 @@
 /**
- * 用户资料 Store：作为渲染进程侧用户身份与在线状态的权威数据源，
- * 管理用户资料缓存、在线状态，支持权威更新与快照合并两种写入策略。
+ * 用户资料 Store：作为渲染进程侧用户身份的权威数据源，
+ * 管理用户资料缓存，支持权威更新与快照合并两种写入策略。
  */
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { normalizeUserProfile, type UserProfile } from '../api/user'
-import { normalizePresenceStatus, type PresenceStatus } from '../utils/presence'
 
 /**
  * 用户资料快照：用于部分更新或合并用户信息的输入类型。
@@ -20,14 +19,12 @@ export type UserProfileSnapshot = Omit<Partial<UserProfile>, 'userId'> & {
 }
 
 /**
- * 用户资料 Store：集中管理用户资料缓存与在线状态。
- * state: profiles - 用户 ID 到 UserProfile 的映射；presence - 用户 ID 到在线状态的映射
+ * 用户资料 Store：集中管理用户资料缓存。
+ * state: profiles - 用户 ID 到 UserProfile 的映射
  */
 export const useUserProfileStore = defineStore('userProfiles', () => {
   /** 用户资料缓存 */
   const profiles = ref<Record<string, UserProfile>>({})
-  /** 用户在线状态缓存 */
-  const presence = ref<Record<string, PresenceStatus>>({})
 
   function getUserId(input?: UserProfileSnapshot | string | number | null): string {
     if (input == null) return ''
@@ -114,30 +111,9 @@ export const useUserProfileStore = defineStore('userProfiles', () => {
     return { ...fallback, ...(getProfile(input) || {}) }
   }
 
-  /**
-   * 设置用户在线状态。
-   * @param userId 用户 ID
-   * @param status 原始状态值（自动规范化）
-   */
-  function setPresence(userId: string | number, status: unknown) {
-    const id = String(userId)
-    if (!id) return
-    presence.value[id] = normalizePresenceStatus(status)
-  }
-
-  /**
-   * 获取用户在线状态。
-   * @param userId 用户 ID
-   * @returns 在线状态，未知返回 offline
-   */
-  function getPresence(userId: string | number | null | undefined): PresenceStatus {
-    return userId == null ? 'offline' : presence.value[String(userId)] || 'offline'
-  }
-
-  /** 清空所有用户资料与在线状态缓存（登出时调用） */
+  /** 清空所有用户资料缓存（登出时调用） */
   function clear() {
     profiles.value = {}
-    presence.value = {}
   }
 
   function isOlder(incoming: string, current: string): boolean {
@@ -149,15 +125,12 @@ export const useUserProfileStore = defineStore('userProfiles', () => {
 
   return {
     profiles,
-    presence,
     upsertProfile,
     upsertProfiles,
     seedSnapshot,
     seedSnapshots,
     getProfile,
     resolveProfile,
-    setPresence,
-    getPresence,
     clear,
   }
 })

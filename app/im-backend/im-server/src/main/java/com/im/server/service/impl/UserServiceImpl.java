@@ -253,7 +253,7 @@ public class UserServiceImpl implements UserService {
             message.put("cmd", "USER_UPDATED");
             message.set("data", objectMapper.valueToTree(toProfileVO(user)));
             String payload = objectMapper.writeValueAsString(message);
-            for (Long onlineUserId : List.copyOf(sessionManager.getOnlineUserIds())) {
+            for (Long onlineUserId : List.copyOf(sessionManager.getConnectedUserIds())) {
                 sessionManager.sendToUser(onlineUserId, payload);
             }
         } catch (Exception e) {

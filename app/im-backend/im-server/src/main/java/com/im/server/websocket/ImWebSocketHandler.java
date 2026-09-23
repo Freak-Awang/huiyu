@@ -21,7 +21,7 @@ import com.im.server.service.MessageService;
 import com.im.server.service.P2pShareService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.data.redis.core.StringRedisTemplate;
+import com.im.server.presence.PresenceWebSocketBridge;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
@@ -39,27 +39,17 @@ import java.util.stream.Collectors;
  *
  * <p>基于 Spring TextWebSocketHandler，通过 JSON 协议（cmd 字段）进行消息分发：
  * MESSAGE_SEND（发送消息并落库+推送）、MESSAGE_ACK（投递确认）、
- * MESSAGE_READ（已读标记）、ONLINE_STATUS（在线状态查询/变更）、
+ * MESSAGE_READ（已读标记）、PRESENCE_SNAPSHOT/PRESENCE_CHANGED（服务端在线状态）、
  * PING/PONG（心跳保活）。</p>
  *
  * <p>连接建立时从 Session attributes 读取握手阶段注入的 userId，
- * 连接关闭时清除 Redis 在线标记并通知会话成员离线。</p>
+ * 连接关闭时仅注销对应 Presence Session。</p>
  */
 @Component
 public class ImWebSocketHandler extends TextWebSocketHandler {
 
     private static final Logger log = LoggerFactory.getLogger(ImWebSocketHandler.class);
 
-    // Redis 键前缀：在线标记（online:userId → "1"）和在线状态（presence:userId → online/busy/away/dnd/invisible）
-    private static final String REDIS_ONLINE_PREFIX = "online:";
-    private static final String REDIS_PRESENCE_PREFIX = "presence:";
-    // 在线状态枚举值：online(在线)、busy(忙碌)、away(离开)、dnd(勿扰)、invisible(隐身)、offline(离线)
-    private static final String PRESENCE_ONLINE = "online";
-    private static final String PRESENCE_BUSY = "busy";
-    private static final String PRESENCE_AWAY = "away";
-    private static final String PRESENCE_DND = "dnd";
-    private static final String PRESENCE_INVISIBLE = "invisible";
-    private static final String PRESENCE_OFFLINE = "offline";
     // WebSocket JSON 协议命令字
     private static final String CMD_PING = "PING";
     private static final String CMD_PONG = "PONG";
@@ -79,7 +69,7 @@ public class ImWebSocketHandler extends TextWebSocketHandler {
     private static final String CMD_P2P_TRANSFER_CANCEL = "P2P_TRANSFER_CANCEL";
     private static final String CMD_P2P_TRANSFER_CLAIMED = "P2P_TRANSFER_CLAIMED";
 
-    private final StringRedisTemplate redisTemplate;
+    private final PresenceWebSocketBridge presence;
     private final MessageService messageService;
     private final ConversationMapper conversationMapper;
     private final ConversationMemberMapper conversationMemberMapper;
@@ -91,7 +81,7 @@ public class ImWebSocketHandler extends TextWebSocketHandler {
     private final ObjectMapper objectMapper;
     private final P2pShareService shareService;
 
-    public ImWebSocketHandler(StringRedisTemplate redisTemplate,
+    public ImWebSocketHandler(PresenceWebSocketBridge presence,
                               MessageService messageService,
                               ConversationMapper conversationMapper,
                               ConversationMemberMapper conversationMemberMapper,
@@ -102,7 +92,7 @@ public class ImWebSocketHandler extends TextWebSocketHandler {
                               P2pTransferProperties p2pProperties,
                               ObjectMapper objectMapper,
                               P2pShareService shareService) {
-        this.redisTemplate = redisTemplate;
+        this.presence = presence;
         this.messageService = messageService;
         this.conversationMapper = conversationMapper;
         this.conversationMemberMapper = conversationMemberMapper;
@@ -117,36 +107,18 @@ public class ImWebSocketHandler extends TextWebSocketHandler {
 
     /**
      * 连接建立回调：从 Session attributes 取出握手阶段注入的 userId，
-     * 写入内存 SessionManager 和 Redis 在线标记，并通知会话成员用户上线。
+     * 委托 Presence 桥接层创建 Redis Session 并推送完整 Snapshot。
      */
     @Override
     public void afterConnectionEstablished(WebSocketSession session) {
-        // 握手阶段已解析 userId；连接建立后立即写入内存 session 和 Redis presence，供消息路由和在线状态查询使用。
-        Long userId = (Long) session.getAttributes().get("userId");
-        if (userId == null) {
-            log.warn("No userId in session attributes, closing connection");
-            try {
-                session.close();
-            } catch (Exception ignored) {
-            }
-            return;
-        }
-
-        sessionManager.addSession(userId, session);
-        // 写入 Redis：在线标记 + 默认在线状态
-        redisTemplate.opsForValue().set(REDIS_ONLINE_PREFIX + userId, "1");
-        redisTemplate.opsForValue().set(REDIS_PRESENCE_PREFIX + userId, PRESENCE_ONLINE);
-        log.info("User {} connected, session={}", userId, session.getId());
-
-        // 广播上线状态给所有有共同会话的用户
-        notifyOnlineStatusChange(userId, PRESENCE_ONLINE);
+        presence.connected(session);
     }
 
     /**
      * 文本消息入口：解析 JSON 中的 cmd 字段，按命令字分发到对应处理方法。
      *
      * <p>支持的命令：PING（心跳）、MESSAGE_SEND（发送消息→落库→ACK→推送给会话成员）、
-     * MESSAGE_ACK（投递确认）、MESSAGE_READ（已读标记）、ONLINE_STATUS（在线状态查询/变更）。</p>
+     * MESSAGE_ACK（投递确认）、MESSAGE_READ（已读标记）、ONLINE_STATUS（旧客户端只读兼容查询）。</p>
      */
     @Override
     protected void handleTextMessage(WebSocketSession session, TextMessage message) {
@@ -188,8 +160,8 @@ public class ImWebSocketHandler extends TextWebSocketHandler {
                     handleMessageRead(senderId, root);
                     break;
                 case CMD_ONLINE_STATUS:
-                    // 在线状态：查询指定用户/会话成员的状态，或更新自己的状态
-                    handleOnlineStatus(session, senderId, root, seq);
+                    // 旧客户端只读兼容；手动 status 不能改变服务端 Presence。
+                    presence.legacyQuery(session, root.get("data"), seq);
                     break;
                 case CMD_CLIENT_CAPABILITIES:
                     handleClientCapabilities(session, senderId, root, seq);
@@ -247,9 +219,7 @@ public class ImWebSocketHandler extends TextWebSocketHandler {
     }
 
     /**
-     * 断连处理：从 SessionManager 移除该 session。
-     * 仅当该用户无其他活跃 session 时才清除 Redis 在线标记并广播离线状态，
-     * 支持同一用户多端登录场景。
+     * 清理 P2P 路由并注销当前 Presence Session；总体状态由 Redis 原子决定。
      */
     private void handleDisconnect(WebSocketSession session) {
         Long userId = (Long) session.getAttributes().get("userId");
@@ -276,22 +246,7 @@ public class ImWebSocketHandler extends TextWebSocketHandler {
             }
         }
 
-        // removeSession 返回 true 表示这是该用户最后一个活跃 session
-        if (!sessionManager.removeSession(userId, session)) {
-            if (cleanup.removedCapability()) {
-                notifyP2pCapabilityChange(userId);
-            }
-            log.debug("User still has another active session: userId={}, closedSession={}",
-                    userId, session.getId());
-            return;
-        }
-        // 清除 Redis 中的在线标记和状态
-        redisTemplate.delete(REDIS_ONLINE_PREFIX + userId);
-        redisTemplate.delete(REDIS_PRESENCE_PREFIX + userId);
-        log.info("User {} disconnected, session={}", userId, session.getId());
-
-        // 广播离线状态给所有有共同会话的用户
-        notifyOnlineStatusChange(userId, PRESENCE_OFFLINE);
+        presence.disconnected(session, "socket_closed");
         if (cleanup.removedCapability()) {
             notifyP2pCapabilityChange(userId);
         }
@@ -301,6 +256,7 @@ public class ImWebSocketHandler extends TextWebSocketHandler {
      * 心跳处理：收到 PING 回复 PONG，携带原始 seq 便于客户端计算 RTT。
      */
     private void handlePing(WebSocketSession session, String seq) {
+        if (!presence.heartbeat(session)) return;
         try {
             ObjectNode response = objectMapper.createObjectNode();
             response.put("cmd", CMD_PONG);
@@ -428,7 +384,7 @@ public class ImWebSocketHandler extends TextWebSocketHandler {
             packet.set("data", objectMapper.valueToTree(event));
             String payload = objectMapper.writeValueAsString(packet);
             for (Long memberId : members.stream().map(ImConversationMember::getUserId).distinct().toList()) {
-                if (memberId != null && !senderId.equals(memberId) && sessionManager.isOnline(memberId)) {
+                if (memberId != null && !senderId.equals(memberId) && sessionManager.hasLocalSessions(memberId)) {
                     sessionManager.sendToUser(memberId, payload);
                 }
             }
@@ -862,115 +818,12 @@ public class ImWebSocketHandler extends TextWebSocketHandler {
 
             // 推送给会话中除发送方外的所有在线成员
             for (Long memberId : memberIds) {
-                if (!memberId.equals(senderId) && sessionManager.isOnline(memberId)) {
+                if (!memberId.equals(senderId) && sessionManager.hasLocalSessions(memberId)) {
                     sessionManager.sendToUser(memberId, messageJson);
                 }
             }
         } catch (Exception e) {
             log.error("Error pushing message to conversation members: conversationId={}", conversationId, e);
-        }
-    }
-
-    /**
-     * 在线状态处理：支持三种模式——
-     * 1) 指定 conversationId → 返回该会话所有成员状态；
-     * 2) 指定 targetUserId → 返回该用户状态（含隐身可见性）；
-     * 3) 仅传 status → 更新自己的在线状态并广播变更。
-     */
-    private void handleOnlineStatus(WebSocketSession session, Long userId, JsonNode root, String seq) {
-        try {
-            JsonNode data = root.get("data");
-            // 如果传了 status，则更新自己的在线状态并广播变更
-            String nextStatus = data != null && data.has("status") ? normalizePresenceStatus(data.get("status").asText()) : null;
-            if (nextStatus != null && !PRESENCE_OFFLINE.equals(nextStatus)) {
-                redisTemplate.opsForValue().set(REDIS_PRESENCE_PREFIX + userId, nextStatus);
-                notifyOnlineStatusChange(userId, nextStatus);
-            }
-            Long targetUserId = data != null && data.has("userId") ? data.get("userId").asLong() : null;
-            Long queryConversationId = data != null && data.has("conversationId") ? data.get("conversationId").asLong() : null;
-
-            ObjectNode response = objectMapper.createObjectNode();
-            response.put("cmd", CMD_ONLINE_STATUS);
-            if (seq != null) {
-                response.put("seq", seq);
-            }
-            ObjectNode statusData = response.putObject("data");
-
-            if (queryConversationId != null) {
-                // 模式1：查询会话中所有其他成员的状态
-                LambdaQueryWrapper<ImConversationMember> wrapper = new LambdaQueryWrapper<>();
-                wrapper.eq(ImConversationMember::getConversationId, queryConversationId);
-                List<ImConversationMember> members = conversationMemberMapper.selectList(wrapper);
-                for (ImConversationMember member : members) {
-                    if (!member.getUserId().equals(userId)) {
-                        ObjectNode memberStatus = statusData.putObject(String.valueOf(member.getUserId()));
-                        putPresencePayload(memberStatus, member.getUserId(), false); // 非自己，遵守隐身
-                    }
-                }
-            } else if (targetUserId != null) {
-                // 模式2：查询指定用户的状态
-                ObjectNode memberStatus = statusData.putObject(String.valueOf(targetUserId));
-                putPresencePayload(memberStatus, targetUserId, targetUserId.equals(userId)); // 查自己时不受隐身影响
-            } else if (nextStatus != null) {
-                // 模式3：仅更新自己的状态，返回确认
-                statusData.put("userId", userId);
-                putPresencePayload(statusData, userId, true);
-            }
-
-            sessionManager.sendToUser(userId, objectMapper.writeValueAsString(response));
-        } catch (Exception e) {
-            log.error("Error handling ONLINE_STATUS from userId={}", userId, e);
-        }
-    }
-
-    /**
-     * 在线状态变更通知：当用户上线/离线/改变状态时，通过会话成员关系找到所有有共同会话的在线联系人，
-     * 向他们推送 ONLINE_STATUS 消息。遵循隐身可见性规则。
-     */
-    private void notifyOnlineStatusChange(Long userId, String status) {
-        try {
-            // 1. 查询该用户参与的所有会话
-            LambdaQueryWrapper<ImConversationMember> convWrapper = new LambdaQueryWrapper<>();
-            convWrapper.eq(ImConversationMember::getUserId, userId);
-            List<ImConversationMember> userMemberships = conversationMemberMapper.selectList(convWrapper);
-            List<Long> conversationIds = userMemberships.stream()
-                    .map(ImConversationMember::getConversationId)
-                    .distinct()
-                    .collect(Collectors.toList());
-
-            if (conversationIds.isEmpty()) {
-                return;
-            }
-
-            // 2. 查询这些会话中的所有成员（去重），即需要通知的联系人
-            LambdaQueryWrapper<ImConversationMember> contactWrapper = new LambdaQueryWrapper<>();
-            contactWrapper.in(ImConversationMember::getConversationId, conversationIds);
-            List<ImConversationMember> allMembers = conversationMemberMapper.selectList(contactWrapper);
-            List<Long> contactIds = allMembers.stream()
-                    .map(ImConversationMember::getUserId)
-                    .filter(id -> !id.equals(userId)) // 排除自己
-                    .distinct()
-                    .collect(Collectors.toList());
-
-            // 3. 构建状态变更消息，非本人视角遵守隐身可见性
-            ObjectNode statusMsg = objectMapper.createObjectNode();
-            statusMsg.put("cmd", CMD_ONLINE_STATUS);
-            ObjectNode statusData = statusMsg.putObject("data");
-            statusData.put("userId", userId);
-            String visibleStatus = visiblePresenceStatus(userId, false, status);
-            statusData.put("status", visibleStatus);
-            statusData.put("online", !PRESENCE_OFFLINE.equals(visibleStatus));
-
-            String messageJson = objectMapper.writeValueAsString(statusMsg);
-
-            // 4. 推送给所有在线的联系人
-            for (Long contactId : contactIds) {
-                if (sessionManager.isOnline(contactId)) {
-                    sessionManager.sendToUser(contactId, messageJson);
-                }
-            }
-        } catch (Exception e) {
-            log.error("Error notifying online status change for userId={}", userId, e);
         }
     }
 
@@ -1197,54 +1050,4 @@ public class ImWebSocketHandler extends TextWebSocketHandler {
     private record P2pMessageMetadata(String transferId) {
     }
 
-    /**
-     * 向 JSON node 写入在线状态负载：status（可见状态）和 online 布尔值。
-     *
-     * @param self 是否本人视角，本人不受隐身规则影响
-     */
-    private void putPresencePayload(ObjectNode node, Long userId, boolean self) {
-        String status = currentPresenceStatus(userId);
-        String visibleStatus = visiblePresenceStatus(userId, self, status);
-        node.put("status", visibleStatus);
-        node.put("online", !PRESENCE_OFFLINE.equals(visibleStatus));
-    }
-
-    /**
-     * 获取用户当前在线状态：若不在线返回 offline，否则从 Redis 读取并归一化。
-     */
-    private String currentPresenceStatus(Long userId) {
-        if (!sessionManager.isOnline(userId)) {
-            return PRESENCE_OFFLINE;
-        }
-        String stored = redisTemplate.opsForValue().get(REDIS_PRESENCE_PREFIX + userId);
-        return normalizePresenceStatus(stored);
-    }
-
-    /**
-     * 计算对外可见的在线状态：隐身用户对他人显示为 offline，对自己仍可见真实状态。
-     */
-    private String visiblePresenceStatus(Long userId, boolean self, String status) {
-        String normalized = normalizePresenceStatus(status);
-        if (!sessionManager.isOnline(userId) || PRESENCE_OFFLINE.equals(normalized)) {
-            return PRESENCE_OFFLINE;
-        }
-        // 隐身状态对他人隐藏，显示为离线
-        if (!self && PRESENCE_INVISIBLE.equals(normalized)) {
-            return PRESENCE_OFFLINE;
-        }
-        return normalized;
-    }
-
-    /**
-     * 状态值归一化：null/空/非法值默认映射为 online，合法值（busy/away/dnd/invisible/offline）原样返回。
-     */
-    private String normalizePresenceStatus(String status) {
-        if (status == null || status.isBlank()) {
-            return PRESENCE_ONLINE;
-        }
-        return switch (status) {
-            case PRESENCE_BUSY, PRESENCE_AWAY, PRESENCE_DND, PRESENCE_INVISIBLE, PRESENCE_OFFLINE -> status;
-            default -> PRESENCE_ONLINE;
-        };
-    }
 }

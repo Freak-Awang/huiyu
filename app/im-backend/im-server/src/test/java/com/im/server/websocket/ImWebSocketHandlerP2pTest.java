@@ -23,6 +23,8 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import com.im.server.presence.PresenceWebSocketBridge;
+import static org.mockito.Mockito.mock;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 
@@ -60,7 +62,7 @@ class ImWebSocketHandlerP2pTest {
         registry = new P2pTransferRegistry();
         properties = new P2pTransferProperties();
         properties.setEnabled(true);
-        handler = new ImWebSocketHandler(redisTemplate, messageService, conversationMapper,
+        handler = new ImWebSocketHandler(mock(PresenceWebSocketBridge.class), messageService, conversationMapper,
                 conversationMemberMapper, messageMapper, userMapper, sessionManager,
                 registry, properties, objectMapper, shareService);
     }

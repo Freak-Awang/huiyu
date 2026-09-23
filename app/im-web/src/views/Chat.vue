@@ -40,20 +40,7 @@
             class="sidebar-presence-dot"
             :class="`presence-${selfPresence}`"
             :title="selfPresenceLabel"
-            @click.stop="presenceMenuOpen = !presenceMenuOpen"
           ></span>
-          <div v-if="presenceMenuOpen" class="presence-menu" @click.stop>
-            <button
-              v-for="option in PRESENCE_OPTIONS"
-              :key="option.value"
-              type="button"
-              :class="{ active: manualPresence === option.value }"
-              @click="setManualPresence(option.value)"
-            >
-              <span class="presence-dot-inline" :class="`presence-${option.value}`"></span>
-              <span>{{ option.label }}</span>
-            </button>
-          </div>
         </div>
         <button
           class="nav-item"
@@ -400,6 +387,7 @@
             <span class="chat-header-name">{{ getConversationName(chatStore.currentConversation) }}</span>
             <span class="chat-header-meta">
               <span v-if="chatStore.currentConversation.type === 'GROUP' && !typing.label.value">{{ chatStore.currentConversation.memberCount ?? 0 }}人</span>
+              <span v-if="chatStore.currentConversation.type === 'SINGLE'" :class="{ 'header-online': presenceStore.isOnline(getConversationPeerId(chatStore.currentConversation)) }">{{ getPresenceLabel(getConversationPresence(chatStore.currentConversation)) }}</span>
               <span class="chat-header-typing" role="status" aria-live="polite">{{ typing.label.value }}</span>
             </span>
           </div>
@@ -1169,7 +1157,6 @@
     <ProfileDialog
       v-if="showProfileDialog"
       :user="selectedProfileUser"
-      :presence="getProfilePresence(selectedProfileUser)"
       @close="showProfileDialog = false"
       @saved="handleProfileSaved"
     />
@@ -1267,12 +1254,12 @@ import { EmojiComposer, EmojiPicker, EmojiRenderer, emojiToPlainText, clearRecen
 import { readableSelection } from '../features/emoji/utils/emojiSerializer'
 import { extractFileDownloadId } from '../utils/fileUrl'
 import {
-  PRESENCE_OPTIONS,
   getPresenceLabel,
   isPresenceOnline,
-  normalizePresenceStatus,
   type PresenceStatus,
 } from '../utils/presence'
+import { usePresenceStore } from '../stores/presence'
+import { bindPresenceSocket } from '../utils/presenceSocket'
 import AppIcon from '../components/AppIcon.vue'
 import messageIcon from '../assets/icons/消息.svg?raw'
 import contactsIcon from '../assets/icons/联系人.svg?raw'
@@ -1292,6 +1279,8 @@ const authStore = useAuthStore()
 const chatStore = useChatStore()
 const settingsStore = useSettingsStore()
 const userProfileStore = useUserProfileStore()
+const presenceStore = usePresenceStore()
+let unbindPresence: (() => void) | undefined
 const attachmentDraftStore = useAttachmentDraftStore()
 const p2pTransferStore = useP2pTransferStore()
 const attachmentQueue = createAttachmentQueue()
@@ -1314,14 +1303,10 @@ const searchKeyword = ref('') // 会话搜索关键词
 const groupSearchKeyword = ref('') // 群聊搜索关键词
 const contactSearchKeyword = ref('') // 通讯录搜索关键词
 const failedAvatars = ref(new Set<string>()) // 加载失败的头像 URL 集合
-const manualPresence = ref<PresenceStatus>('online') // 用户手动设置的在线状态
-const presenceMenuOpen = ref(false) // 在线状态菜单是否打开
 const wsConnected = ref(false) // WebSocket 连接状态
 
 let wsManager: WebSocketManager | null = null // WebSocket 管理器实例
 let removeNotificationOpenListener: (() => void) | null = null // 桌面通知点击回调清理函数
-let idleTimer: ReturnType<typeof setTimeout> | null = null // 空闲检测定时器（5分钟无操作自动离开）
-let autoAway = false // 是否因空闲自动设为离开状态
 
 // 根据搜索关键词过滤未置顶会话列表
 const filteredConversations = computed(() => {
@@ -1631,10 +1616,7 @@ watch(transferCenterItems, (items) => {
 const totalUnreadCount = computed(() =>
   Array.from(chatStore.unreadCounts.values()).reduce((sum, count) => sum + count, 0)
 )
-const selfPresence = computed(() => {
-  const userId = String(authStore.currentUser?.userId || '')
-  return (userId && userProfileStore.presence[userId]) || manualPresence.value
-})
+const selfPresence = computed(() => presenceStore.getStatus(authStore.currentUser?.userId))
 const selfPresenceLabel = computed(() => getPresenceLabel(selfPresence.value))
 const ALL_MENTION_MEMBER: ConversationMember = {
   userId: MESSAGE_MENTION_ALL_ID,
@@ -1702,7 +1684,7 @@ function getInitialReadReceipt(conv: Conversation) {
   }
 }
 
-function getUserId(user: any): string {
+function getUserId(user: UserProfileSnapshot | null | undefined): string {
   return String(user?.userId || user?.id || '')
 }
 
@@ -1767,86 +1749,26 @@ function getMessageSenderSignature(message: Message): string {
   return getMessageSenderProfile(message).signature || message.senderSignature
 }
 
-function getUserPresence(user: any): PresenceStatus {
+function getUserPresence(user: UserProfileSnapshot | null | undefined): PresenceStatus {
   const userId = getUserId(user)
-  return userProfileStore.getPresence(userId)
+  return presenceStore.getStatus(userId)
 }
 
-function isUserOffline(user: any): boolean {
-  return getUserPresence(user) === 'offline'
-}
-
-function getProfilePresence(user: any): PresenceStatus {
-  if (!user) return selfPresence.value
-  return getUserPresence(user)
+function isUserOffline(user: UserProfileSnapshot | null | undefined): boolean {
+  return !presenceStore.isOnline(getUserId(user))
 }
 
 function getConversationPresence(conv: Conversation): PresenceStatus {
   if (conv.type === 'GROUP') return 'offline'
-  return userProfileStore.getPresence(getConversationPeerId(conv))
+  return presenceStore.getStatus(getConversationPeerId(conv))
 }
 
 function isConversationOffline(conv: Conversation): boolean {
-  return conv.type === 'SINGLE' && getConversationPresence(conv) === 'offline'
+  return conv.type === 'SINGLE' && !presenceStore.isOnline(getConversationPeerId(conv))
 }
 
 function showConversationPresence(conv: Conversation): boolean {
   return conv.type !== 'GROUP' && isPresenceOnline(getConversationPresence(conv))
-}
-
-function requestConversationPresence(conversationId?: string) {
-  if (!conversationId || !wsManager?.isConnected()) return
-  wsManager.send('ONLINE_STATUS', { conversationId })
-}
-
-function requestUserPresence(userId?: string) {
-  if (!userId || !wsManager?.isConnected()) return
-  wsManager.send('ONLINE_STATUS', { userId })
-}
-
-function applySelfPresence(status: PresenceStatus) {
-  const userId = String(authStore.currentUser?.userId || '')
-  if (userId) {
-    userProfileStore.setPresence(userId, status)
-  }
-}
-
-function setManualPresence(status: PresenceStatus) {
-  manualPresence.value = status
-  autoAway = false
-  presenceMenuOpen.value = false
-  applySelfPresence(status)
-  if (wsManager?.isConnected()) {
-    wsManager.send('ONLINE_STATUS', { status })
-  }
-  resetIdleTimer()
-}
-
-function resetIdleTimer() {
-  if (idleTimer) {
-    clearTimeout(idleTimer)
-    idleTimer = null
-  }
-  if (manualPresence.value !== 'online') return
-  idleTimer = setTimeout(() => {
-    autoAway = true
-    applySelfPresence('away')
-    if (wsManager?.isConnected()) {
-      wsManager.send('ONLINE_STATUS', { status: 'away' })
-    }
-  }, 5 * 60 * 1000)
-}
-
-function handleUserActivity() {
-  if (manualPresence.value !== 'online') return
-  if (autoAway) {
-    autoAway = false
-    applySelfPresence('online')
-    if (wsManager?.isConnected()) {
-      wsManager.send('ONLINE_STATUS', { status: 'online' })
-    }
-  }
-  resetIdleTimer()
 }
 
 function openOwnProfile() {
@@ -1855,7 +1777,6 @@ function openOwnProfile() {
   selectedProfileUserId.value = authStore.currentUser.userId
   selectedProfileFallback.value = authStore.currentUser
   showProfileDialog.value = true
-  presenceMenuOpen.value = false
 }
 
 function openOwnProfileFromSettings() {
@@ -1873,7 +1794,7 @@ async function openUserProfile(user: any) {
   selectedProfileUserId.value = userId
   selectedProfileFallback.value = user
   showProfileDialog.value = true
-  requestUserPresence(userId)
+
   try {
     const res = await getUserProfile(userId)
     userProfileStore.upsertProfile(res.data)
@@ -1924,7 +1845,7 @@ function matchesAllMentionKeyword(keyword: string): boolean {
 async function handleSelectConv(conv: any) {
   try {
     await chatStore.selectConversation(conv.conversationId)
-    requestConversationPresence(conv.conversationId)
+
     closeMentionPicker()
     closeEmojiPanel()
     showMoreDrawer.value = false
@@ -3021,12 +2942,9 @@ function handleLocalCacheCleared() {
   }
 }
 
-// 处理文档全局点击：关闭在线状态菜单和表情面板
+// 处理文档全局点击：关闭表情面板
 function handleDocumentMouseDown(event: MouseEvent) {
   const target = event.target as Node
-  if (presenceMenuOpen.value && !(target instanceof Element && target.closest('.presence-menu, .sidebar-presence-dot'))) {
-    presenceMenuOpen.value = false
-  }
   if (showEmojiPanel.value) {
     if (emojiPanelRef.value?.contains(target) || emojiButtonRef.value?.contains(target)) {
       return
@@ -3643,29 +3561,6 @@ async function handleWsMessage(msg: WsMessage) {
       }
       break
     }
-    case 'ONLINE_STATUS': {
-      const data = msg.data
-      if (data && typeof data === 'object') {
-        if (data.userId !== undefined) {
-          const status = data.status !== undefined
-            ? normalizePresenceStatus(data.status)
-            : (data.online ? 'online' : 'offline')
-          userProfileStore.setPresence(String(data.userId), status)
-        } else {
-          for (const [uid, payload] of Object.entries(data)) {
-            if (payload && typeof payload === 'object') {
-              const statusPayload = payload as { status?: unknown; online?: unknown }
-              userProfileStore.setPresence(uid, statusPayload.status !== undefined
-                ? statusPayload.status
-                : (statusPayload.online ? 'online' : 'offline'))
-            } else {
-              userProfileStore.setPresence(uid, payload ? 'online' : 'offline')
-            }
-          }
-        }
-      }
-      break
-    }
     case 'USER_UPDATED': {
       if (msg.data) {
         const updated = userProfileStore.upsertProfile(msg.data)
@@ -3684,7 +3579,7 @@ async function handleWsMessage(msg: WsMessage) {
   }
 }
 
-// 初始化 WebSocket 连接：登录后建立连接、上报在线状态、拉取会话和消息
+// 复用聊天 WebSocket；服务端认证后主动推送 Presence Snapshot。
 let chatDisposed = false
 let syncGeneration = 0
 let pendingSyncTimer: ReturnType<typeof setTimeout> | undefined
@@ -3729,25 +3624,16 @@ function initWebSocket() {
     if (connected) {
       void messagePolicy.refresh()
       const currentConvId = chatStore.currentConversation?.conversationId
-      applySelfPresence(manualPresence.value)
-      wsManager?.send('ONLINE_STATUS', { status: manualPresence.value })
-      void syncConnectedMessages(wsManager!, epoch).then(() => {
-        // 批量刷新所有单聊会话的在线状态：
-        // 服务端仅在状态变化时广播，登录前已在线/断连期间下线的联系人状态需主动查询，
-        // 否则会话列表长期显示过期或缺失的在线状态
-        for (const conv of chatStore.conversations) {
-          if (conv.type === 'SINGLE') {
-            requestConversationPresence(conv.conversationId)
-          }
-        }
-      }).catch(() => {})
+
+      void syncConnectedMessages(wsManager!, epoch)
       updateUnreadBadge()
       if (currentConvId) {
-        requestConversationPresence(currentConvId)
         void p2pTransferStore.refreshPeerStatus(currentConvId)
       }
     }
   })
+  unbindPresence?.()
+  unbindPresence = bindPresenceSocket(wsManager, presenceStore)
   p2pTransferStore.attachSocket(wsManager)
   wsManager.connect()
 }
@@ -3890,13 +3776,11 @@ onMounted(async () => {
   window.addEventListener('focus', handleChatVisibility)
   document.addEventListener('visibilitychange', handleChatVisibility)
   document.addEventListener('mousedown', handleDocumentMouseDown)
-  window.addEventListener('mousemove', handleUserActivity)
-  window.addEventListener('keydown', handleUserActivity)
   window.addEventListener('keydown', handleGlobalShortcut)
   window.addEventListener('dragover', preventWindowFileDrop)
   window.addEventListener('drop', preventWindowFileDrop)
   window.addEventListener('dragleave', handleWindowDragLeave)
-  resetIdleTimer()
+
   removeNotificationOpenListener = window.imDesktop?.onNotificationOpenConversation?.((conversationId) => {
     void openConversationFromNotification(conversationId)
   }) || null
@@ -3914,7 +3798,7 @@ onMounted(async () => {
     if (chatDisposed) return
     await loadInitialChatData()
     if (chatDisposed) return
-    applySelfPresence(manualPresence.value)
+
     updateUnreadBadge()
     try {
       await p2pTransferStore.restoreAccount(String(authStore.currentUser?.userId || ''))
@@ -3949,16 +3833,10 @@ onUnmounted(() => {
   document.removeEventListener('visibilitychange', handleChatVisibility)
   clearMessageHighlight()
   document.removeEventListener('mousedown', handleDocumentMouseDown)
-  window.removeEventListener('mousemove', handleUserActivity)
-  window.removeEventListener('keydown', handleUserActivity)
   window.removeEventListener('keydown', handleGlobalShortcut)
   window.removeEventListener('dragover', preventWindowFileDrop)
   window.removeEventListener('drop', preventWindowFileDrop)
   window.removeEventListener('dragleave', handleWindowDragLeave)
-  if (idleTimer) {
-    clearTimeout(idleTimer)
-    idleTimer = null
-  }
   removeNotificationOpenListener?.()
   removeNotificationOpenListener = null
   attachmentDraftStore.clearAll()
@@ -3967,6 +3845,7 @@ onUnmounted(() => {
   clearGroupAvatarSelection()
   void p2pTransferStore.dispose(attachmentTaskPersistence.pending())
   wsManager?.disconnect()
+  unbindPresence?.()
 })
 
 // 监听会话切换：重置相关状态、清理图片缓存、关闭面板
@@ -3996,6 +3875,18 @@ watch(
     }
   }
 )
+
+watch(() => authStore.token, () => {
+  wsManager?.disconnect()
+  unbindPresence?.()
+  unbindPresence = undefined
+  presenceStore.reset()
+  wsManager = null
+}, { flush: 'sync' })
+
+watch(() => [authStore.token, authStore.isLoggedIn] as const, ([token, loggedIn]) => {
+  if (!chatDisposed && token && loggedIn && !wsManager) initWebSocket()
+})
 
 // 监听登录状态变化：登录时初始化数据，登出时清理
 watch(
@@ -4158,51 +4049,7 @@ watch(
   height: 12px;
   border: 2px solid var(--bg-sidebar);
   border-radius: 50%;
-  cursor: pointer;
   z-index: 1;
-}
-
-.sidebar-presence-dot:hover {
-  transform: scale(1.2);
-}
-
-.presence-menu {
-  position: absolute;
-  left: 46px;
-  top: 0;
-  z-index: 50;
-  width: 132px;
-  padding: 6px;
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-lg);
-  background: var(--bg-surface);
-  box-shadow: var(--shadow-lg);
-}
-
-.presence-menu button {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  border: none;
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--text-primary);
-  cursor: pointer;
-  font-size: var(--font-base);
-  padding: 7px 8px;
-  text-align: left;
-}
-
-.presence-menu button:hover,
-.presence-menu button.active {
-  background: var(--accent-bg-light);
-}
-
-.presence-dot-inline {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
 }
 
 .settings-btn {
@@ -4399,9 +4246,8 @@ watch(
 }
 
 .presence-online { background: var(--presence-online); }
-.presence-busy { background: var(--presence-busy); }
-.presence-away { background: var(--presence-away); }
-.presence-offline { background: var(--presence-offline); }
+.presence-offline, .presence-unknown { background: var(--presence-offline); }
+.header-online { color: var(--presence-online); }
 
 .conv-info {
   flex: 1;

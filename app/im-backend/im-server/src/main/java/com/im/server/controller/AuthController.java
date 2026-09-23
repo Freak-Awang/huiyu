@@ -73,9 +73,10 @@ public class AuthController {
      * @return WebSocket 票据响应
      */
     @PostMapping("/ws-ticket")
-    public Result<WebSocketTicketResponse> issueWebSocketTicket() {
+    public Result<WebSocketTicketResponse> issueWebSocketTicket(@RequestHeader("Authorization") String authHeader) {
         String principal = String.valueOf(SecurityContextHolder.getContext().getAuthentication().getPrincipal());
-        String ticket = webSocketTicketService.issue(Long.parseLong(principal));
+        String token = authHeader.startsWith("Bearer ") ? authHeader.substring(7) : authHeader;
+        String ticket = webSocketTicketService.issue(Long.parseLong(principal), token);
         return Result.success(new WebSocketTicketResponse(ticket));
     }
 

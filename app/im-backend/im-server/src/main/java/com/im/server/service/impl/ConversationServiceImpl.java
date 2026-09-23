@@ -645,7 +645,7 @@ public class ConversationServiceImpl implements ConversationService {
     private void notifyConversationCreated(ImConversation conversation, Set<Long> memberIds) {
         // 新群通知只面向被加入成员；创建者会在当前请求响应中拿到完整 VO。
         for (Long memberId : memberIds) {
-            if (!sessionManager.isOnline(memberId)) {
+            if (!sessionManager.hasLocalSessions(memberId)) {
                 continue;
             }
             try {
@@ -670,7 +670,7 @@ public class ConversationServiceImpl implements ConversationService {
                 new LambdaQueryWrapper<ImConversationMember>()
                         .eq(ImConversationMember::getConversationId, conversationId));
         for (ImConversationMember member : members) {
-            if (!sessionManager.isOnline(member.getUserId())) {
+            if (!sessionManager.hasLocalSessions(member.getUserId())) {
                 continue;
             }
             try {

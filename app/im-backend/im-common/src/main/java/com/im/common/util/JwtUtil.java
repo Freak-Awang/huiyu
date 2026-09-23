@@ -64,6 +64,7 @@ public class JwtUtil {
         Date expiration = new Date(now.getTime() + EXPIRATION);
 
         return Jwts.builder()
+                .id(java.util.UUID.randomUUID().toString())
                 .claim("userId", userId)
                 .claim("username", username)
                 .claim("role", role)
@@ -128,6 +129,10 @@ public class JwtUtil {
      */
     public Integer getTokenVersionFromToken(String token) {
         return parseClaims(token).get("tokenVersion", Integer.class);
+    }
+
+    public long getExpiresAt(String token) {
+        return parseClaims(token).getExpiration().getTime();
     }
 
     /**

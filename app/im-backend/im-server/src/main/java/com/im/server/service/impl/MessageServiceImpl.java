@@ -418,7 +418,7 @@ public class MessageServiceImpl implements MessageService {
             data.putPOJO("readMessageIds", readMessageIds);
             String payload = objectMapper.writeValueAsString(root);
             for (ImConversationMember member : members) {
-                if (!member.getUserId().equals(readerId) && sessionManager.isOnline(member.getUserId())) {
+                if (!member.getUserId().equals(readerId) && sessionManager.hasLocalSessions(member.getUserId())) {
                     sessionManager.sendToUser(member.getUserId(), payload);
                 }
             }
@@ -470,7 +470,7 @@ public class MessageServiceImpl implements MessageService {
             data.put("createdAt", ServerTime.toIsoString(message.getCreateTime()));
             String payload = objectMapper.writeValueAsString(root);
             for (ImConversationMember member : members) {
-                if (sessionManager.isOnline(member.getUserId())) {
+                if (sessionManager.hasLocalSessions(member.getUserId())) {
                     sessionManager.sendToUser(member.getUserId(), payload);
                 }
             }

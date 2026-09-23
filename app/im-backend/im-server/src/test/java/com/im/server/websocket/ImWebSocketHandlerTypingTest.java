@@ -18,6 +18,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import com.im.server.presence.PresenceWebSocketBridge;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 
@@ -45,7 +46,7 @@ class ImWebSocketHandlerTypingTest {
     void setUp() {
         TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), ImConversationMember.class);
         when(sender.getAttributes()).thenReturn(Map.of("userId", 10L));
-        handler = new ImWebSocketHandler(redis, messages, conversations, members, messageMapper, users,
+        handler = new ImWebSocketHandler(mock(PresenceWebSocketBridge.class), messages, conversations, members, messageMapper, users,
                 sessions, new P2pTransferRegistry(), new P2pTransferProperties(), json, shares);
     }
 
@@ -64,8 +65,8 @@ class ImWebSocketHandlerTypingTest {
             assertThat(query.getParamNameValuePairs().values()).containsExactly(20L);
             return List.of(member(10L), member(11L), member(12L), member(13L));
         });
-        when(sessions.isOnline(11L)).thenReturn(true);
-        when(sessions.isOnline(12L)).thenReturn(true);
+        when(sessions.hasLocalSessions(11L)).thenReturn(true);
+        when(sessions.hasLocalSessions(12L)).thenReturn(true);
         send(command, "{\"conversationId\":\"20\"}");
         ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
         verify(sessions).sendToUser(eq(11L), payload.capture());
@@ -127,7 +128,7 @@ class ImWebSocketHandlerTypingTest {
         when(members.selectList(any())).thenReturn(List.of(member(10L), member(11L)));
         send("typing.start", "{\"conversationId\":20}");
         verify(sessions, never()).sendToUser(anyLong(), anyString());
-        when(sessions.isOnline(11L)).thenReturn(true);
+        when(sessions.hasLocalSessions(11L)).thenReturn(true);
         verify(sessions, never()).sendToUser(anyLong(), anyString());
     }
 

@@ -104,13 +104,13 @@ public class AuthServiceImpl implements AuthService {
     }
 
     /**
-     * 用户登出：吊销 Token 并关闭该用户的所有 WebSocket 会话。
+     * 用户登出：只吊销本次登录，其他设备的独立登录继续有效。
      */
     @Override
     public void logout(String token) {
         AuthenticatedUser currentUser = tokenAuthenticationService.authenticate(token);
         revoke(token);
-        sessionManager.closeSessionsForUser(currentUser.userId());
+        sessionManager.closeSessionsForToken(currentUser.userId(), tokenAuthenticationService.revocationKey(token));
     }
 
     /**

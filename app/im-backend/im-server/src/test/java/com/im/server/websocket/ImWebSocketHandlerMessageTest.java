@@ -15,6 +15,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import com.im.server.presence.PresenceWebSocketBridge;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 
@@ -44,7 +45,7 @@ class ImWebSocketHandlerMessageTest {
         session = mock(WebSocketSession.class);
         when(session.getAttributes()).thenReturn(Map.of("userId", 10L));
         members = mock(ConversationMemberMapper.class);
-        handler = new ImWebSocketHandler(mock(StringRedisTemplate.class), messages,
+        handler = new ImWebSocketHandler(mock(PresenceWebSocketBridge.class), messages,
                 mock(ConversationMapper.class), members,
                 mock(MessageMapper.class), mock(UserMapper.class), sessions,
                 new P2pTransferRegistry(), new P2pTransferProperties(), json,
@@ -91,7 +92,7 @@ class ImWebSocketHandlerMessageTest {
         ImConversationMember recipient = new ImConversationMember();
         recipient.setUserId(11L);
         when(members.selectList(any())).thenReturn(List.of(recipient));
-        when(sessions.isOnline(11L)).thenReturn(true);
+        when(sessions.hasLocalSessions(11L)).thenReturn(true);
         when(messages.sendMessage(eq(10L), any())).thenReturn(stored);
         JsonNode reply = send("{\"conversationId\":20,\"clientMsgId\":\"c1\",\"content\":\"hello\"}");
         assertThat(reply.path("cmd").asText()).isEqualTo("MESSAGE_ACK");

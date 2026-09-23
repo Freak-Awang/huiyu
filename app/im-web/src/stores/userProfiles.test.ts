@@ -42,14 +42,11 @@ describe('UserProfileStore', () => {
     expect(store.getProfile(7)?.avatar).toContain('/old.png')
   })
 
-  it('stores presence separately and clears all state on logout', () => {
+  it('only stores profile fields and clears profiles on logout', () => {
     const store = useUserProfileStore()
     store.upsertProfile({ userId: 7, nickname: '用户' })
-    store.setPresence(7, 'away')
-
-    expect(store.getPresence(7)).toBe('away')
+    expect('presence' in store).toBe(false)
     store.clear()
     expect(store.getProfile(7)).toBeNull()
-    expect(store.getPresence(7)).toBe('offline')
   })
 })

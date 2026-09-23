@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WebSocketManager } from './websocket'
+import { createPinia, setActivePinia } from 'pinia'
+import { usePresenceStore } from '../stores/presence'
+import { bindPresenceSocket } from './presenceSocket'
 
 class FakeWebSocket {
   static OPEN = 1
@@ -22,6 +25,7 @@ class FakeWebSocket {
 
 describe('WebSocketManager request protocol', () => {
   beforeEach(() => {
+    setActivePinia(createPinia())
     FakeWebSocket.instances = []
     vi.stubGlobal('WebSocket', FakeWebSocket)
     vi.stubGlobal('localStorage', { getItem: () => null })
@@ -32,7 +36,69 @@ describe('WebSocketManager request protocol', () => {
     })
   })
 
-  afterEach(() => vi.unstubAllGlobals())
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
+
+  it('receives initial and reconnect snapshots through the existing socket without polling', async () => {
+    const store = usePresenceStore()
+    const manager = new WebSocketManager(async () => 'ticket', vi.fn())
+    const unbind = bindPresenceSocket(manager, store)
+    manager.connect()
+    await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1))
+    const first = FakeWebSocket.instances[0]
+    first.open()
+    expect(store.phase).toBe('syncing')
+    first.receive({ cmd: 'PRESENCE_SNAPSHOT', data: { users: { '1': 'ONLINE' }, timestamp: 1, version: 1 } })
+    expect(store.isOnline('1')).toBe(true)
+    first.receive({ cmd: 'typing.start', data: { senderId: '2' } })
+    first.receive({ cmd: 'MESSAGE_RECEIVE', data: { senderId: '2' } })
+    expect(store.getStatus('2')).toBe('unknown')
+    vi.useFakeTimers()
+    first.close()
+    expect(store.phase).toBe('stale')
+    expect(store.isOnline('1')).toBe(true)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(FakeWebSocket.instances).toHaveLength(2)
+    const second = FakeWebSocket.instances[1]
+    second.open()
+    expect(store.phase).toBe('syncing')
+    second.receive({ cmd: 'PRESENCE_SNAPSHOT', data: { users: { '1': 'OFFLINE' }, timestamp: 2, version: 2 } })
+    expect(store.getStatus('1')).toBe('offline')
+    expect(second.url).toContain('presenceProtocol=2')
+    expect(first.sent.concat(second.sent).some(payload => payload.includes('ONLINE_STATUS'))).toBe(false)
+    manager.disconnect(); unbind()
+  })
+
+  it('ignores an old socket callback after credentials change', async () => {
+    const store = usePresenceStore()
+    const manager = new WebSocketManager(async () => 'ticket', vi.fn())
+    const unbind = bindPresenceSocket(manager, store)
+    manager.connect()
+    await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1))
+    const socket = FakeWebSocket.instances[0]
+    socket.open()
+    const staleMessage = socket.onmessage!
+    manager.disconnect(); unbind(); store.reset()
+    staleMessage({ data: JSON.stringify({ cmd: 'PRESENCE_SNAPSHOT', data: { users: { '1': 'ONLINE' }, timestamp: 1, version: 1 } }) })
+    expect(store.presenceMap).toEqual({})
+    expect(store.phase).toBe('unknown')
+  })
+
+  it('discards an older ticket request when network recovery starts another attempt', async () => {
+    let firstTicket!: (ticket: string) => void
+    const provider = vi.fn().mockImplementationOnce(() => new Promise<string>(resolve => { firstTicket = resolve }))
+      .mockResolvedValue('new-ticket')
+    const manager = new WebSocketManager(provider, vi.fn())
+    manager.connect()
+    const networkOnline = vi.mocked(window.addEventListener).mock.calls.find(([event]) => event === 'online')?.[1]
+    expect(typeof networkOnline).toBe('function')
+    ;(networkOnline as EventListener)(new Event('online'))
+    await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1))
+    firstTicket('old-ticket')
+    await Promise.resolve()
+    expect(FakeWebSocket.instances).toHaveLength(1)
+    expect(FakeWebSocket.instances[0].url).toContain('ticket=new-ticket')
+    manager.disconnect()
+  })
 
   it('matches a response by seq while still publishing command subscriptions', async () => {
     const fallbackHandler = vi.fn()

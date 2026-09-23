@@ -71,6 +71,12 @@ file:
     access-key: ${MINIO_ACCESS_KEY:}
     secret-key: ${MINIO_SECRET_KEY:}
 
+im:
+  presence:
+    # Existing client PING interval is 30s; expiry is bounded by the login token's expiry.
+    session-ttl-ms: ${PRESENCE_SESSION_TTL_MS:90000}
+    cleanup-interval-ms: ${PRESENCE_CLEANUP_INTERVAL_MS:5000}
+
 p2p:
   file-transfer:
     enabled: ${P2P_FILE_TRANSFER_ENABLED:true}
