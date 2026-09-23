@@ -158,7 +158,7 @@
                   <span class="conv-time">{{ formatTime(conv.lastMessage?.createdAt) }}</span>
                 </div>
                 <div class="conv-bottom">
-                  <span class="conv-preview">{{ conversationDrafts.preview(conv.conversationId) ? '[草稿] ' + emojiToPlainText(conversationDrafts.preview(conv.conversationId)) : conversationPreview(conv) }}</span>
+                  <span class="conv-preview">{{ conversationPreview(conv) }}</span>
                   <span
                     v-if="chatStore.getMentionUnreadCount(conv.conversationId)"
                     class="mention-badge"
@@ -201,7 +201,7 @@
                 <span class="conv-time">{{ formatTime(conv.lastMessage?.createdAt) }}</span>
               </div>
               <div class="conv-bottom">
-                <span class="conv-preview">{{ conversationDrafts.preview(conv.conversationId) ? '[草稿] ' + emojiToPlainText(conversationDrafts.preview(conv.conversationId)) : conversationPreview(conv) }}</span>
+                <span class="conv-preview">{{ conversationPreview(conv) }}</span>
                 <span
                   v-if="chatStore.getMentionUnreadCount(conv.conversationId)"
                   class="mention-badge"
@@ -398,13 +398,10 @@
           />
           <div class="chat-header-info">
             <span class="chat-header-name">{{ getConversationName(chatStore.currentConversation) }}</span>
-            <span
-              v-if="chatStore.currentConversation.type === 'GROUP'"
-              class="chat-header-meta"
-            >
-              {{ chatStore.currentConversation.memberCount ?? 0 }}人
+            <span class="chat-header-meta">
+              <span v-if="chatStore.currentConversation.type === 'GROUP' && !typing.label.value">{{ chatStore.currentConversation.memberCount ?? 0 }}人</span>
+              <span class="chat-header-typing" role="status" aria-live="polite">{{ typing.label.value }}</span>
             </span>
-            <span v-else class="chat-header-meta"></span>
           </div>
           <div class="chat-header-actions">
             <button class="action-btn" type="button" title="更多" aria-label="会话设置" @click="toggleMoreDrawer">
@@ -595,6 +592,8 @@
                   aria-label="输入消息"
                   :disabled="isSendingMessage"
                   @input="onMessageInput"
+                  @blur="typing.stop"
+                  @compositionupdate="typing.input(true)"
                   @keydown="handleMessageKeydown"
                   @paste="handleMessagePaste"
                   @contextmenu="openInputMenu"
@@ -1185,6 +1184,7 @@ import { useRouter } from 'vue-router'
 import { useAuthStore, type UserInfo } from '../stores/auth'
 import { useChatStore } from '../stores/chat'
 import { useConversationDrafts, type ConversationDraft } from '../stores/conversationDrafts'
+import { useConversationTyping } from '../stores/conversationTyping'
 import { createMessageSender } from '../utils/messageSender'
 import { formatChatTime as formatTime } from '../utils/chatTime'
 import { isChatForeground, isConversationBeingRead } from '../utils/chatAttention'
@@ -1449,7 +1449,8 @@ function showMenuFeedback(text: string, error = false) {
 function conversationPreview(conversation: Conversation) {
   const last = conversation.lastMessage
   if (last && messageLibrary.isDeleted({ conversationId: conversation.conversationId, messageId: last.messageId })) {
-    const previous = (chatStore.messages.get(conversation.conversationId) || []).filter(message => !messageLibrary.isDeleted(message)).at(-1)
+    const previous = (chatStore.messages.get(conversation.conversationId) || []).filter(message =>
+      message.messageId && message.status !== 'SENDING' && message.status !== 'FAILED' && !messageLibrary.isDeleted(message)).at(-1)
     return getMessagePreviewContent(previous) || '暂无消息'
   }
   return getMessagePreviewContent(last) || '暂无消息'
@@ -1513,6 +1514,13 @@ const conversationDrafts = useConversationDrafts(
   computed(() => chatStore.currentConversation?.conversationId),
 )
 const { text: messageText, mentions: draftMentions, replyTo: replyTarget } = conversationDrafts
+const typing = useConversationTyping(
+  computed(() => authStore.currentUser?.userId || ''),
+  computed(() => chatStore.currentConversation),
+  (command, data) => wsManager?.send(command, data) ?? false,
+)
+// Draft restoration never starts typing; a programmatic clear still ends it.
+watch(messageText, text => { if (!text.trim()) typing.stop() }, { flush: 'sync' })
 const messageSender = createMessageSender(chatStore.updateMessageStatus, chatStore.setMessageStatus)
 const previewImage = ref('')
 const authenticatedImageUrls = ref<Record<string, string>>({})
@@ -2638,6 +2646,7 @@ async function removeGroupMember(member: ConversationMember) {
 
 // 消息输入事件：检测 @ 触发提及选择器
 function onMessageInput() {
+  typing.input(!!messageText.value.trim())
   draftMentions.value = pruneDraftMentions(conversationDrafts.snapshot(chatStore.currentConversation?.conversationId || ''))
   const conv = chatStore.currentConversation
   if (!conv || conv.type !== 'GROUP') {
@@ -3211,6 +3220,7 @@ function sendTextMessage(
 
 // 提交后附件独立后台准备；文字立即发送，后续输入不受影响。
 async function handleSendMessage() {
+  typing.stop()
   if (isSendingMessage.value) return
   const conversation = chatStore.currentConversation
   const user = authStore.currentUser
@@ -3522,10 +3532,15 @@ function sendMediaMessage(
 // WebSocket 消息分发处理：接收消息、更新消息、会话变更、ACK、已读回执、在线状态、用户更新
 async function handleWsMessage(msg: WsMessage) {
   switch (msg.cmd) {
+    case 'typing.start':
+    case 'typing.stop':
+      typing.receive(msg.cmd, msg.data)
+      break
     case 'MESSAGE_RECEIVE': {
       // Incoming messages update conversation state, ACK delivery, optionally notify, then only auto-scroll if user was at bottom.
       const data = msg.data
       const receivedMessage = normalizeMessage(data)
+      typing.removeSender(receivedMessage.conversationId, receivedMessage.senderId)
       const isCurrentConversation =
         chatStore.currentConversation?.conversationId === receivedMessage.conversationId
       const wasAtBottom = isCurrentConversation && isMessageAreaNearBottom()
@@ -3701,12 +3716,14 @@ function initWebSocket() {
   // Reinitialization tears down stale managers first so login changes and reconnects cannot reuse old user state.
   if (!authStore.isLoggedIn) return
   if (wsManager) {
+    typing.stop()
     p2pTransferStore.attachSocket(null)
     wsManager.disconnect()
   }
   if (!authStore.token) return
   wsManager = new WebSocketManager(createWebSocketTicket, handleWsMessage, (connected) => {
     wsConnected.value = connected
+    if (!connected) typing.disconnected()
     clearTimeout(pendingSyncTimer)
     const epoch = ++syncGeneration
     if (connected) {
@@ -3867,6 +3884,9 @@ function handleGlobalShortcut(event: KeyboardEvent) {
 
 // 组件挂载：注册全局事件、初始化认证、加载设置和数据、启动 WebSocket
 onMounted(async () => {
+  window.addEventListener('blur', typing.stop)
+  window.addEventListener('pagehide', typing.stop)
+  window.addEventListener('beforeunload', typing.stop)
   window.addEventListener('focus', handleChatVisibility)
   document.addEventListener('visibilitychange', handleChatVisibility)
   document.addEventListener('mousedown', handleDocumentMouseDown)
@@ -3910,6 +3930,10 @@ onMounted(async () => {
 
 // 组件卸载：清理事件监听、定时器、附件、图片缓存、文件下载、WebSocket
 onUnmounted(() => {
+  typing.dispose()
+  window.removeEventListener('blur', typing.stop)
+  window.removeEventListener('pagehide', typing.stop)
+  window.removeEventListener('beforeunload', typing.stop)
   clearTimeout(menuFeedbackTimer)
   if (menuPreviewUrl) URL.revokeObjectURL(menuPreviewUrl)
   chatDisposed = true
@@ -3992,6 +4016,7 @@ watch(
 )
 
 function handleChatVisibility() {
+  if (document.hidden) typing.stop()
   if (isChatForeground()) void nextTick(() => markCurrentConversationReadAtBottom())
 }
 
@@ -4578,6 +4603,11 @@ watch(
 .chat-header-meta {
   font-size: var(--font-sm);
   color: var(--text-tertiary);
+  height: 18px;
+  line-height: 18px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .chat-header-actions {

@@ -77,6 +77,21 @@ function conversation(): Conversation {
 describe('ChatStore historical message merge', () => {
   beforeEach(() => setActivePinia(createPinia()))
 
+  it('keeps the last successful preview through typing, pending sends and failures, then updates on ACK', () => {
+    const store = useChatStore()
+    store.conversations.push(conversation())
+    store.addMessage({ ...message('', '2026-07-30T10:10:00Z', '测试消息123'), clientMsgId: 'pending', status: 'SENDING' })
+    expect(store.conversations[0].lastMessage?.content).toBe('最新消息')
+    store.setMessageStatus('pending', 'FAILED')
+    expect(store.conversations[0].lastMessage?.content).toBe('最新消息')
+    // A newer unacknowledged send must not prevent an earlier successful ACK from updating preview.
+    store.addMessage({ ...message('', '2026-07-30T10:11:00Z', '仍未确认'), clientMsgId: 'next', status: 'SENDING' })
+    store.updateMessageStatus('pending', 'confirmed')
+    expect(store.conversations[0].lastMessage).toMatchObject({ messageId: 'confirmed', content: '测试消息123' })
+    store.upsertMessage(message('old', '2026-07-30T09:00:00Z'))
+    expect(store.conversations[0].lastMessage?.messageId).toBe('confirmed')
+  })
+
   it('inserts a search result in chronological order without changing the conversation preview', () => {
     const store = useChatStore()
     const conv = conversation()

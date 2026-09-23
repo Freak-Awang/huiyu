@@ -288,8 +288,12 @@ export const useChatStore = defineStore('chat', () => {
    * @param moveToTop 是否将会话移动到列表顶部
    */
   function updateConversationLastMessage(msg: Message, moveToTop: boolean) {
+    // Pending/failed sends belong in the message area, never in the sidebar preview.
+    if (!msg.messageId || msg.status === 'SENDING' || msg.status === 'FAILED') return
     const conv = conversations.value.find((c) => c.conversationId === msg.conversationId)
     if (!conv) return
+    if (conv.lastMessage && conv.lastMessage.messageId !== msg.messageId
+      && new Date(conv.lastMessage.createdAt).getTime() > messageSortValue(msg)) return
 
     const preview: MessagePreview = {
       messageId: msg.messageId,
@@ -330,10 +334,7 @@ export const useChatStore = defineStore('chat', () => {
       nextMessages[existingIndex] = updated
       messages.value.set(msg.conversationId, nextMessages)
 
-      const isLatestMessage = existingIndex === convMessages.length - 1
-      if (isLatestMessage) {
-        updateConversationLastMessage(updated, false)
-      }
+      updateConversationLastMessage(updated, false)
       void upsertLocalMessage(updated)
       return
     }
@@ -547,6 +548,7 @@ export const useChatStore = defineStore('chat', () => {
         msg.messageId = String(serverMsgId || msg.messageId || '')
         if (msg.status === 'RECALLED' && status !== 'RECALLED') return
         msg.status = status
+        updateConversationLastMessage(msg, true)
         void upsertLocalMessage(msg)
         break
       }

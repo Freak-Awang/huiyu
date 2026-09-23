@@ -76,6 +76,8 @@ app.whenReady().then(async () => {
   results.push(...await window.webContents.executeJavaScript('window.emojiChatRegression.run()'))
   await window.webContents.executeJavaScript('window.emojiChatRegression.screenshot()')
   await writeFile(`${output}/emoji-chat${packaged ? '-packaged' : ''}.png`, (await window.webContents.capturePage()).toPNG())
+  results.push(...await window.webContents.executeJavaScript('window.emojiChatRegression.typing()'))
+  await writeFile(`${output}/typing-chat.png`, (await window.webContents.capturePage()).toPNG())
   await window.webContents.executeJavaScript('window.emojiChatRegression.dispose()')
   await writeFile(`${output}/results${devOrigin ? '-dev' : packaged ? '-packaged' : ''}.json`, JSON.stringify(results, null, 2))
   console.log(`PASS: ${results.length} real Electron/Vue Emoji checks\n${results.join('\n')}`)

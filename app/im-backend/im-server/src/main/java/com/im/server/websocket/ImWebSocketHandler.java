@@ -68,6 +68,8 @@ public class ImWebSocketHandler extends TextWebSocketHandler {
     private static final String CMD_MESSAGE_RECEIVE = "MESSAGE_RECEIVE";
     private static final String CMD_MESSAGE_READ = "MESSAGE_READ";
     private static final String CMD_ONLINE_STATUS = "ONLINE_STATUS";
+    private static final String CMD_TYPING_START = "typing.start";
+    private static final String CMD_TYPING_STOP = "typing.stop";
     private static final String CMD_CLIENT_CAPABILITIES = "CLIENT_CAPABILITIES";
     private static final String CMD_P2P_PEER_STATUS = "P2P_PEER_STATUS";
     private static final String CMD_P2P_OFFER_CREATE = "P2P_OFFER_CREATE";
@@ -165,6 +167,10 @@ public class ImWebSocketHandler extends TextWebSocketHandler {
             }
 
             switch (cmd) {
+                case CMD_TYPING_START:
+                case CMD_TYPING_STOP:
+                    handleTyping(senderId, root, cmd);
+                    break;
                 case CMD_PING:
                     // 心跳：收到 PING 回复 PONG，保持长连接活跃
                     handlePing(session, seq);
@@ -395,6 +401,43 @@ public class ImWebSocketHandler extends TextWebSocketHandler {
             return;
         }
         messageService.acknowledgeMessage(userId, messageId);
+    }
+
+    /** Validate membership and forward only a newly constructed state event to online peers. */
+    private void handleTyping(Long senderId, JsonNode root, String command) {
+        JsonNode data = root.path("data");
+        // Strict allowlist: reject content, length, draft, spoofed senderId, or other extra fields.
+        if (!data.isObject() || data.size() != 1 || !data.has("conversationId")) return;
+        for (Iterator<String> fields = root.fieldNames(); fields.hasNext();) {
+            if (!Set.of("cmd", "seq", "data").contains(fields.next())) return;
+        }
+        JsonNode id = data.get("conversationId");
+        if (!id.isTextual() && !id.isIntegralNumber()) return;
+        try {
+            long conversationId = Long.parseLong(id.asText());
+            if (conversationId <= 0) return;
+            List<ImConversationMember> members = conversationMemberMapper.selectList(
+                    new LambdaQueryWrapper<ImConversationMember>()
+                            .eq(ImConversationMember::getConversationId, conversationId));
+            // senderId comes exclusively from the authenticated WebSocket session.
+            if (members.stream().noneMatch(member -> senderId.equals(member.getUserId()))) return;
+            TypingEvent event = new TypingEvent(Long.toString(conversationId), senderId.toString(),
+                    System.currentTimeMillis());
+            ObjectNode packet = objectMapper.createObjectNode();
+            packet.put("cmd", command);
+            packet.set("data", objectMapper.valueToTree(event));
+            String payload = objectMapper.writeValueAsString(packet);
+            for (Long memberId : members.stream().map(ImConversationMember::getUserId).distinct().toList()) {
+                if (memberId != null && !senderId.equals(memberId) && sessionManager.isOnline(memberId)) {
+                    sessionManager.sendToUser(memberId, payload);
+                }
+            }
+            // No message service, Redis state, ACK, delivery queue, or offline replay.
+        } catch (NumberFormatException ignored) {
+            // Malformed IDs are ignored without logging the incoming payload.
+        } catch (Exception ignored) {
+            log.warn("Unable to forward typing state for userId={}", senderId);
+        }
     }
 
     private void handleClientCapabilities(WebSocketSession session, Long userId, JsonNode root, String seq) {

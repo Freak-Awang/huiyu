@@ -70,7 +70,6 @@ export function useConversationDrafts(userId: Ref<string>, conversationId: Ref<s
     clearIfUnchanged: (id: string, sent: ConversationDraft) => {
       if (JSON.stringify(getDraft(id)) === JSON.stringify(sent)) update(emptyDraft(), id)
     },
-    preview: (id: string) => getDraft(id).text || (getDraft(id).replyTo ? '[引用]' : ''),
     flush: () => Promise.all([...pending]),
     error,
   }

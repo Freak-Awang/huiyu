@@ -39,7 +39,9 @@ const history = [{ messageId: '100', conversationId: 'one', senderId: '2', sende
     content: JSON.stringify({ id: 'smile', name: '微笑', url: '/assets/smile.svg' }), createdAt: new Date().toISOString(), status: 'SENT' },
   { messageId: '102', conversationId: 'one', senderId: '1', senderName: '测试用户', messageType: 'STICKER' as const,
     content: JSON.stringify({ id: 'custom-1', name: '自定义', source: 'custom', localOnly: true }), clientMsgId: 'legacy-custom', createdAt: new Date().toISOString(), status: 'FAILED' }]
+const httpBodies: string[] = []
 http.defaults.adapter = async config => {
+  httpBodies.push(JSON.stringify(config.data) || '')
   const url = config.url || ''
   let data: unknown = null
   if (url === '/api/conversations') data = conversations
@@ -56,6 +58,7 @@ http.defaults.adapter = async config => {
 interface Packet { cmd: string; seq: number; data: Record<string, unknown> }
 const packets: Packet[] = []
 class FixtureSocket {
+  static current: FixtureSocket
   static OPEN = 1
   static CLOSED = 3
   readyState = 1
@@ -63,14 +66,17 @@ class FixtureSocket {
   onmessage: ((event: MessageEvent<string>) => void) | null = null
   onclose: (() => void) | null = null
   onerror: (() => void) | null = null
-  constructor() { setTimeout(() => this.onopen?.(), 0) }
+  constructor() { FixtureSocket.current = this; setTimeout(() => this.onopen?.(), 0) }
+  receive(cmd: string, data: Record<string, unknown>): void {
+    this.onmessage?.(new MessageEvent('message', { data: JSON.stringify({ cmd, data }) }))
+  }
   send(text: string): void {
     const packet = JSON.parse(text) as Packet
     packets.push(packet)
     setTimeout(() => this.onmessage?.(new MessageEvent('message', { data: JSON.stringify({ cmd: `${packet.cmd}_ACK`, seq: packet.seq,
       data: packet.cmd === 'MESSAGE_SEND' ? { messageId: String(200 + packets.length), status: 'SENT' } : { ok: true, online: false, statuses: [] } }) })), 0)
   }
-  close(): void { this.readyState = 3 }
+  close(): void { this.readyState = 3; this.onclose?.() }
 }
 Object.defineProperty(window, 'WebSocket', { value: FixtureSocket })
 localStorage.setItem('imServerOrigin', 'https://fixture.invalid')
@@ -157,5 +163,73 @@ Object.assign(window, { emojiChatRegression: {
     return results
   },
   async screenshot() { await Promise.all(Array.from(document.querySelectorAll<HTMLImageElement>('.inline-emoji, .composer-emoji-token img')).map(image => image.decode().catch(() => undefined))); await settle() },
+  async typing() {
+    const start = results.length
+    const secret = '测试消息123'
+    const states = () => packets.filter(packet => packet.cmd.startsWith('typing.'))
+    const label = () => document.querySelector('.chat-header-typing')?.textContent || ''
+    const receive = (senderId = '2', conversationId = 'two', cmd = 'typing.start') =>
+      FixtureSocket.current.receive(cmd, { conversationId, senderId, timestamp: Date.now() })
+    await chat.selectConversation('two'); await settle()
+    chat.currentConversation!.type = 'SINGLE'
+    await settle()
+    const headerHeight = document.querySelector('.chat-header')!.getBoundingClientRect().height
+    const preview = Array.from(document.querySelectorAll('.conv-preview')).map(item => item.textContent).join('|')
+    const before = states().length
+    caret(0); paste(secret); await settle()
+    for (let i = 0; i < 12; i++) editor().dispatchEvent(new InputEvent('input', { bubbles: true }))
+    check(states().length === before + 1, 'typing: input is throttled instead of sending every character')
+    check(states().every(packet => Object.keys(packet.data).join(',') === 'conversationId')
+      && !JSON.stringify(packets).includes(secret) && !httpBodies.join('').includes(secret),
+    'typing: actual serialized socket frames and HTTP bodies contain no unsent text, length or draft')
+    check(!label() && Array.from(document.querySelectorAll('.conv-preview')).map(item => item.textContent).join('|') === preview
+      && !document.querySelector('.left-panel')?.textContent?.includes('[草稿]'), 'typing: own input leaves header and successful-message previews unchanged')
+    receive('1'); receive('3'); receive('2', 'one'); await settle()
+    check(!label(), 'typing: self, unrelated users and other conversations cannot affect current header')
+    receive(); await settle()
+    check(label() === '正在输入…' && document.querySelector('.chat-header')!.getBoundingClientRect().height === headerHeight,
+      'typing: peer state appears beneath title without changing header height')
+    await new Promise(resolve => setTimeout(resolve, 2600))
+    check(states().at(-1)?.cmd === 'typing.stop', 'typing: idle input emits stop after 2.5 seconds')
+    receive('2', 'two', 'typing.stop'); await settle()
+    check(!label(), 'typing: peer stop hides header state immediately')
+    // Draft restore must not produce a start event.
+    await chat.selectConversation('one'); await chat.selectConversation('two'); await settle()
+    const restored = states().length
+    check(serializeComposer(editor()) === secret, 'typing: local draft still restores on conversation switch')
+    await settle(); check(states().length === restored, 'typing: restored drafts do not publish typing')
+    caret(secret.length); paste(' '); await settle()
+    // An offscreen BrowserWindow has no OS focus and .blur() emits no native event.
+    editor().blur(); editor().dispatchEvent(new FocusEvent('blur')); await settle()
+    check(states().at(-1)?.cmd === 'typing.stop', 'typing: composer blur event stops immediately')
+    caret(0, serializeComposer(editor()).length); paste(''); await settle()
+    check(!serializeComposer(editor()), 'typing: clearing the composer preserves an empty local draft')
+    caret(0); paste(secret); await settle()
+    key('Enter'); await waitFor(() => packets.some(packet => packet.cmd === 'MESSAGE_SEND' && String(packet.data.content).includes(secret)))
+    const sendIndex = packets.findIndex(packet => packet.cmd === 'MESSAGE_SEND' && String(packet.data.content).includes(secret))
+    check(packets[sendIndex - 1]?.cmd === 'typing.stop', 'typing: explicit send ends typing before the normal message frame')
+    await waitFor(() => chat.conversations.find(item => item.conversationId === 'two')?.lastMessage?.content === secret)
+    check(!serializeComposer(editor()), 'typing: acknowledged message updates preview and clears composer normally')
+    receive(); await settle()
+    await new Promise(resolve => setTimeout(resolve, 5100)); await settle()
+    check(!label(), 'typing: a lost stop or crashed peer expires within five seconds')
+    chat.currentConversation!.type = 'GROUP'
+    chat.currentConversation!.members = [...members, { userId: '3', nickname: '小王', role: 'MEMBER' }]
+    receive(); await settle(); check(label() === '小李正在输入…', 'typing: group header names one typing member')
+    receive('3'); await settle(); check(label() === '多人正在输入…', 'typing: group header supports multiple typing members')
+    receive('3', 'two', 'typing.stop'); await settle()
+    caret(0); paste('本地保留'); await settle(); await chat.selectConversation('one'); await settle()
+    check(states().at(-1)?.cmd === 'typing.stop' && states().at(-1)?.data.conversationId === 'two' && !label(),
+      'typing: switching conversations stops the old ID and clears visible peer state')
+    await chat.selectConversation('two'); await settle()
+    caret(4); paste('中'); window.dispatchEvent(new Event('pagehide')); await settle()
+    check(states().at(-1)?.cmd === 'typing.stop', 'typing: closing/hiding the page stops immediately')
+    receive(); FixtureSocket.current.close(); await settle()
+    check(!label(), 'typing: socket disconnect clears received typing immediately')
+    await waitFor(() => FixtureSocket.current.readyState === 1)
+    check(!label(), 'typing: reconnect does not restore stale typing')
+    receive(); await settle()
+    return results.slice(start)
+  },
   dispose: () => app.unmount(),
 } })
