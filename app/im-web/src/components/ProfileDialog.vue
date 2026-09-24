@@ -122,7 +122,6 @@ import closeIcon from '../assets/icons/小关闭.svg?raw'
 import { uploadAvatar } from '../api/file'
 import { updateProfile, type UserProfile } from '../api/user'
 import { useAuthStore, type UserInfo } from '../stores/auth'
-import { getPresenceLabel } from '../utils/presence'
 import { usePresenceStore } from '../stores/presence'
 
 type ProfileUser = Partial<UserProfile & UserInfo> & {
@@ -164,7 +163,7 @@ const avatarPreview = computed(() => {
   return url && !avatarLoadFailed.value ? url : ''
 })
 const presenceStatus = computed(() => presenceStore.getStatus(profileUserId.value))
-const presenceLabel = computed(() => getPresenceLabel(presenceStatus.value))
+const presenceLabel = computed(() => presenceStore.getLabel(profileUserId.value))
 
 const form = reactive({
   nickname: '',

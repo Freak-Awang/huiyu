@@ -1,12 +1,95 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { computed, createSSRApp, defineComponent, h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
-import { isPresenceChanged, isPresenceSnapshot, usePresenceStore } from './presence'
+import { isPresenceChanged, isPresenceSnapshot, PRESENCE_SYNC_TIMEOUT_MS, usePresenceStore } from './presence'
 
-beforeEach(() => setActivePinia(createPinia()))
+beforeEach(() => {
+  setActivePinia(createPinia())
+  vi.useFakeTimers()
+  vi.spyOn(console, 'info').mockImplementation(() => {})
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+})
+afterEach(() => { usePresenceStore().$dispose(); vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('authoritative presence', () => {
+  it('only labels an active sync as syncing and times out after eight seconds', () => {
+    const store = usePresenceStore()
+    expect(store.phase).toBe('unknown')
+    expect(store.getLabel('1')).toBe('状态暂不可用')
+    store.beginSync()
+    expect(store.getLabel('1')).toBe('状态同步中')
+    vi.advanceTimersByTime(PRESENCE_SYNC_TIMEOUT_MS - 1)
+    expect(store.phase).toBe('syncing')
+    vi.advanceTimersByTime(1)
+    expect(store.phase).toBe('error')
+    expect(store.syncError).toBe('snapshot_timeout')
+    expect(store.getStatus('1')).toBe('unknown')
+    expect(store.getLabel('1')).toBe('状态暂不可用')
+    expect(console.info).toHaveBeenCalledWith('presence sync started', { timeoutMs: 8000 })
+    expect(console.warn).toHaveBeenCalledWith('presence sync failed', { reason: 'snapshot_timeout' })
+  })
+
+  it('immediately exits syncing on snapshot, cancels its timeout, and checks peer membership', () => {
+    const store = usePresenceStore()
+    const header = computed(() => store.getLabel('2'))
+    store.beginSync()
+    expect(header.value).toBe('状态同步中')
+    store.applySnapshot({ users: { '1': 'ONLINE', '2': 'OFFLINE' }, timestamp: 1, version: 1 })
+    expect(store.phase).toBe('ready')
+    expect(header.value).toBe('离线')
+    expect(store.getLabel('1')).toBe('在线')
+    expect(store.hasSnapshotUser('2')).toBe(true)
+    expect(store.hasSnapshotUser(2)).toBe(true)
+    expect(store.hasSnapshotUser('3')).toBe(false)
+    expect(store.getLabel('3')).toBe('状态暂不可用')
+    expect(store.getLabel('')).toBe('状态暂不可用')
+    vi.advanceTimersByTime(PRESENCE_SYNC_TIMEOUT_MS)
+    expect(store.phase).toBe('ready')
+    expect(store.syncError).toBeNull()
+    expect(console.info).toHaveBeenCalledWith('presence snapshot applied', { version: 1, userCount: 2 })
+    expect(console.info).toHaveBeenCalledWith('presence sync ready', { version: 1 })
+  })
+
+  it('keeps authority data on failure and recovers on a late snapshot', () => {
+    const store = usePresenceStore()
+    store.applySnapshot({ users: { '1': 'ONLINE' }, timestamp: 1, version: 1 })
+    store.beginSync()
+    expect(store.getLabel('1')).toBe('状态同步中')
+    vi.advanceTimersByTime(PRESENCE_SYNC_TIMEOUT_MS)
+    expect(store.getLabel('1')).toBe('状态暂不可用')
+    expect(store.isOnline('1')).toBe(true)
+    store.applyPresenceChanged({ userId: '1', status: 'OFFLINE', updatedAt: 3, version: 3 })
+    store.applySnapshot({ users: { '1': 'ONLINE' }, timestamp: 2, version: 2 })
+    expect(store.phase).toBe('ready')
+    expect(store.getLabel('1')).toBe('离线')
+    expect(store.syncError).toBeNull()
+  })
+
+  it.each(['reset', 'markStale', '$dispose'] as const)('cancels timeout on %s', action => {
+    const store = usePresenceStore()
+    store.beginSync()
+    store[action]()
+    vi.advanceTimersByTime(PRESENCE_SYNC_TIMEOUT_MS)
+    expect(store.phase).not.toBe('error')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('starts a fresh deadline on reconnect without the old deadline failing the new attempt', () => {
+    const store = usePresenceStore()
+    store.beginSync()
+    vi.advanceTimersByTime(7000)
+    store.markStale()
+    expect(store.getLabel('1')).toBe('状态暂不可用')
+    store.beginSync()
+    vi.advanceTimersByTime(1000)
+    expect(store.phase).toBe('syncing')
+    store.applySnapshot({ users: { '1': 'ONLINE' }, timestamp: 1, version: 1 })
+    vi.advanceTimersByTime(PRESENCE_SYNC_TIMEOUT_MS)
+    expect(store.phase).toBe('ready')
+    expect(store.getLabel('1')).toBe('在线')
+  })
+
   it('starts unknown and ignores deltas until the initial snapshot', () => {
     const store = usePresenceStore()
     expect(store.getStatus('1')).toBe('unknown')

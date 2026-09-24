@@ -1,6 +1,9 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
-import type { PresenceStatus } from '../utils/presence'
+import { onScopeDispose, ref, shallowRef } from 'vue'
+import { getPresenceLabel, type PresenceStatus, type PresenceSyncState } from '../utils/presence'
+
+export const PRESENCE_SYNC_TIMEOUT_MS = 8000
+export type PresenceSyncError = 'snapshot_timeout' | 'invalid_snapshot' | 'snapshot_apply_failed'
 
 export interface PresenceState {
   status: Exclude<PresenceStatus, 'unknown'>
@@ -40,15 +43,38 @@ export function isPresenceChanged(value: unknown): value is PresenceChanged {
 /** Server observations only. Never persisted, inferred from messages, or changed by local activity. */
 export const usePresenceStore = defineStore('presence', () => {
   const presenceMap = ref<Record<string, PresenceState>>({})
-  const phase = ref<'unknown' | 'syncing' | 'ready' | 'stale'>('unknown')
-  let snapshotVersion = -1
+  // `phase` is the single syncState for all presence UI.
+  const phase = ref<PresenceSyncState>('unknown')
+  const syncError = ref<PresenceSyncError | null>(null)
+  const snapshotVersion = ref(-1)
+  // Membership diagnostics only; online/offline remains exclusively in presenceMap.
+  const snapshotUserIds = shallowRef<ReadonlySet<string>>(new Set())
   let waitingForSnapshot = true
   const pending = new Map<string, PresenceChanged>()
+  let syncTimer: ReturnType<typeof setTimeout> | undefined
+
+  function clearSyncTimer() {
+    if (syncTimer !== undefined) clearTimeout(syncTimer)
+    syncTimer = undefined
+  }
+  onScopeDispose(clearSyncTimer)
 
   function beginSync() {
+    clearSyncTimer()
     waitingForSnapshot = true
     pending.clear()
+    syncError.value = null
     phase.value = 'syncing'
+    console.info('presence sync started', { timeoutMs: PRESENCE_SYNC_TIMEOUT_MS })
+    syncTimer = setTimeout(() => failSync('snapshot_timeout'), PRESENCE_SYNC_TIMEOUT_MS)
+  }
+
+  function failSync(reason: PresenceSyncError) {
+    clearSyncTimer()
+    syncError.value = reason
+    phase.value = 'error'
+    // Keep authoritative observations and buffered deltas: a late valid snapshot can recover.
+    console.warn('presence sync failed', { reason })
   }
 
   function applyPresenceChanged(event: PresenceChanged) {
@@ -56,7 +82,7 @@ export const usePresenceStore = defineStore('presence', () => {
       if (event.version > (pending.get(event.userId)?.version ?? -1)) pending.set(event.userId, event)
       return
     }
-    if (event.version <= snapshotVersion || event.version <= (presenceMap.value[event.userId]?.version ?? -1)) return
+    if (event.version <= snapshotVersion.value || event.version <= (presenceMap.value[event.userId]?.version ?? -1)) return
     presenceMap.value[event.userId] = {
       status: event.status === 'ONLINE' ? 'online' : 'offline', updatedAt: event.updatedAt, version: event.version,
     }
@@ -64,7 +90,7 @@ export const usePresenceStore = defineStore('presence', () => {
 
   function applySnapshot(snapshot: PresenceSnapshot) {
     // A new connection may follow a Redis restore/reset, so its full snapshot starts a new baseline.
-    if (!waitingForSnapshot && snapshot.version < snapshotVersion) return
+    if (!waitingForSnapshot && snapshot.version < snapshotVersion.value) return false
     const next: Record<string, PresenceState> = {}
     for (const [userId, value] of Object.entries(snapshot.users)) {
       next[userId] = { status: value === 'ONLINE' ? 'online' : 'offline', updatedAt: snapshot.timestamp, version: snapshot.version }
@@ -76,24 +102,41 @@ export const usePresenceStore = defineStore('presence', () => {
       }
     }
     presenceMap.value = next
-    snapshotVersion = snapshot.version
+    snapshotVersion.value = snapshot.version
+    snapshotUserIds.value = new Set(Object.keys(snapshot.users))
     waitingForSnapshot = false
-    phase.value = 'ready'
     for (const event of pending.values()) applyPresenceChanged(event)
     pending.clear()
+    clearSyncTimer()
+    syncError.value = null
+    console.info('presence snapshot applied', { version: snapshot.version, userCount: snapshotUserIds.value.size })
+    phase.value = 'ready'
+    console.info('presence sync ready', { version: snapshot.version })
+    return true
   }
 
-  function markStale() { phase.value = 'stale' }
+  function markStale() {
+    clearSyncTimer()
+    phase.value = 'stale'
+  }
   function getStatus(userId: string | number | null | undefined): PresenceStatus {
     return userId == null ? 'unknown' : presenceMap.value[String(userId)]?.status ?? 'unknown'
   }
   function isOnline(userId: string | number | null | undefined) { return getStatus(userId) === 'online' }
+  function getLabel(userId: string | number | null | undefined) { return getPresenceLabel(getStatus(userId), phase.value) }
+  function hasSnapshotUser(userId: string | number | null | undefined) {
+    return userId != null && snapshotUserIds.value.has(String(userId))
+  }
   function reset() {
+    clearSyncTimer()
     presenceMap.value = {}
     pending.clear()
-    snapshotVersion = -1
+    snapshotVersion.value = -1
+    snapshotUserIds.value = new Set()
+    syncError.value = null
     waitingForSnapshot = true
     phase.value = 'unknown'
   }
-  return { presenceMap, phase, beginSync, applySnapshot, applyPresenceChanged, markStale, isOnline, getStatus, reset }
+  return { presenceMap, phase, syncError, snapshotVersion, beginSync, failSync, applySnapshot,
+    applyPresenceChanged, markStale, isOnline, getStatus, getLabel, hasSnapshotUser, reset }
 })

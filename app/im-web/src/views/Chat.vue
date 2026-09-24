@@ -387,7 +387,12 @@
             <span class="chat-header-name">{{ getConversationName(chatStore.currentConversation) }}</span>
             <span class="chat-header-meta">
               <span v-if="chatStore.currentConversation.type === 'GROUP' && !typing.label.value">{{ chatStore.currentConversation.memberCount ?? 0 }}人</span>
-              <span v-if="chatStore.currentConversation.type === 'SINGLE'" :class="{ 'header-online': presenceStore.isOnline(getConversationPeerId(chatStore.currentConversation)) }">{{ getPresenceLabel(getConversationPresence(chatStore.currentConversation)) }}</span>
+              <span
+                v-if="chatStore.currentConversation.type === 'SINGLE'"
+                :class="{ 'header-online': presenceStore.phase !== 'syncing' && presenceStore.phase !== 'error' && presenceStore.isOnline(currentChatPeerId) }"
+                role="status"
+                aria-live="polite"
+              >{{ currentChatPresenceLabel }}</span>
               <span class="chat-header-typing" role="status" aria-live="polite">{{ typing.label.value }}</span>
             </span>
           </div>
@@ -1254,7 +1259,6 @@ import { EmojiComposer, EmojiPicker, EmojiRenderer, emojiToPlainText, clearRecen
 import { readableSelection } from '../features/emoji/utils/emojiSerializer'
 import { extractFileDownloadId } from '../utils/fileUrl'
 import {
-  getPresenceLabel,
   isPresenceOnline,
   type PresenceStatus,
 } from '../utils/presence'
@@ -1617,7 +1621,23 @@ const totalUnreadCount = computed(() =>
   Array.from(chatStore.unreadCounts.values()).reduce((sum, count) => sum + count, 0)
 )
 const selfPresence = computed(() => presenceStore.getStatus(authStore.currentUser?.userId))
-const selfPresenceLabel = computed(() => getPresenceLabel(selfPresence.value))
+const selfPresenceLabel = computed(() => presenceStore.getLabel(authStore.currentUser?.userId))
+const currentChatPeerId = computed(() => {
+  const conversation = chatStore.currentConversation
+  return conversation ? getConversationPeerId(conversation) : ''
+})
+const currentChatPresenceLabel = computed(() => presenceStore.getLabel(currentChatPeerId.value))
+watch(
+  () => [currentChatPeerId.value, presenceStore.phase, presenceStore.snapshotVersion,
+    presenceStore.hasSnapshotUser(currentChatPeerId.value)] as const,
+  ([userId, phase, version, inSnapshot]) => {
+    if (phase !== 'ready' || chatStore.currentConversation?.type !== 'SINGLE') return
+    console.info('presence snapshot target checked', {
+      userId, inSnapshot, version, status: presenceStore.getStatus(userId),
+    })
+  },
+  { immediate: true },
+)
 const ALL_MENTION_MEMBER: ConversationMember = {
   userId: MESSAGE_MENTION_ALL_ID,
   nickname: '所有人',
@@ -1711,8 +1731,9 @@ function reconcileDirectoryMembership(profile: UserProfileSnapshot) {
 
 function getConversationPeerId(conv: Conversation): string {
   if (conv.type === 'GROUP') return ''
-  return conv.members?.find((member) => member.userId !== authStore.currentUser?.userId)?.userId
-    || conv.members?.[0]?.userId
+  const selfId = String(authStore.currentUser?.userId ?? '')
+  if (!selfId) return ''
+  return conv.members?.find((member) => String(member.userId) !== selfId)?.userId
     || ''
 }
 
