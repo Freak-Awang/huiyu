@@ -1,0 +1,5 @@
+{
+  "extends": "../../tsconfig.app.json",
+  "compilerOptions": { "tsBuildInfoFile": "../../node_modules/.tmp/chat-scroll.tsbuildinfo" },
+  "include": ["./**/*.ts", "../../src/types/**/*.d.ts"]
+}

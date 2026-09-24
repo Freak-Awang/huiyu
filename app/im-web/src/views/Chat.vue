@@ -387,12 +387,7 @@
             <span class="chat-header-name">{{ getConversationName(chatStore.currentConversation) }}</span>
             <span class="chat-header-meta">
               <span v-if="chatStore.currentConversation.type === 'GROUP' && !typing.label.value">{{ chatStore.currentConversation.memberCount ?? 0 }}人</span>
-              <span
-                v-if="chatStore.currentConversation.type === 'SINGLE'"
-                :class="{ 'header-online': presenceStore.phase !== 'syncing' && presenceStore.phase !== 'error' && presenceStore.isOnline(currentChatPeerId) }"
-                role="status"
-                aria-live="polite"
-              >{{ currentChatPresenceLabel }}</span>
+              <span v-if="chatStore.currentConversation.type === 'SINGLE'">{{ currentChatSignature }}</span>
               <span class="chat-header-typing" role="status" aria-live="polite">{{ typing.label.value }}</span>
             </span>
           </div>
@@ -404,8 +399,8 @@
         </div>
 
         <div class="message-area" ref="messageAreaRef" @scroll="onMessageScroll">
-          <button v-if="!chatStore.currentMessages.length && chatStore.messages.get(chatStore.currentConversation.conversationId)?.length" type="button" class="message-action-link" @click="onMessageScroll">加载更早消息</button>
-          <div class="message-list">
+          <button v-if="!chatStore.currentMessages.length && chatStore.messages.get(chatStore.currentConversation.conversationId)?.length" type="button" class="message-action-link" @click="onMessageScroll(true)">加载更早消息</button>
+          <div class="message-list" ref="messageListRef">
             <div
               v-for="msg in chatStore.currentMessages"
               :key="msg.clientMsgId || msg.messageId"
@@ -1178,6 +1173,7 @@ import { useChatStore } from '../stores/chat'
 import { useConversationDrafts, type ConversationDraft } from '../stores/conversationDrafts'
 import { useConversationTyping } from '../stores/conversationTyping'
 import { createMessageSender } from '../utils/messageSender'
+import { useMessageScroll } from '../utils/useMessageScroll'
 import { formatChatTime as formatTime } from '../utils/chatTime'
 import { isChatForeground, isConversationBeingRead } from '../utils/chatAttention'
 import { useSettingsStore } from '../stores/settings'
@@ -1360,6 +1356,7 @@ async function loadDeptTree() {
 
 // 初始化加载会话列表、通讯录和待处理消息
 async function loadInitialChatData() {
+  const userId = String(authStore.currentUser?.userId || '')
   await messageLibrary.init(String(authStore.currentUser?.userId || '')).catch(() => showMenuFeedback('本机收藏与删除暂不可用，请重启客户端重试', true))
   const conversationTask = chatStore.fetchConversations().catch((err) => {
     console.warn('会话列表加载失败', err)
@@ -1369,6 +1366,12 @@ async function loadInitialChatData() {
   })
 
   await Promise.all([conversationTask, contactsTask])
+  if (chatDisposed || String(authStore.currentUser?.userId || '') !== userId || chatStore.currentConversation) return
+  // Restore only the selected ID, never a scroll offset from the previous login/process.
+  let lastConversationId = ''
+  try { lastConversationId = localStorage.getItem(`linghui.im.lastConversation.${userId}`) || '' } catch { /* Storage is optional. */ }
+  const conversation = chatStore.conversations.find((item) => item.conversationId === lastConversationId)
+  if (conversation) await handleSelectConv(conversation)
 }
 
 // 展开/折叠部门节点，首次展开时加载该部门用户
@@ -1413,6 +1416,7 @@ function onContactSearch() {
 
 // 消息区和输入框引用
 const messageAreaRef = ref<HTMLElement | null>(null)
+const messageListRef = ref<HTMLElement | null>(null)
 const messageInputRef = ref<EmojiComposerHandle | null>(null)
 const menuFeedback = ref('')
 const menuFeedbackError = ref(false)
@@ -1553,7 +1557,6 @@ const hasSearched = ref(false)
 const searchDrawerInputRef = ref<HTMLInputElement | null>(null)
 const highlightedMessageId = ref('')
 let highlightMessageTimer: ReturnType<typeof setTimeout> | null = null
-let loadingOlderMessages = false
 let lastMarkedReadMessageId = ''
 const currentAttachmentDrafts = computed(() =>
   attachmentDraftStore.draftsFor(chatStore.currentConversation?.conversationId).filter((draft) => !draft.submitted)
@@ -1626,7 +1629,10 @@ const currentChatPeerId = computed(() => {
   const conversation = chatStore.currentConversation
   return conversation ? getConversationPeerId(conversation) : ''
 })
-const currentChatPresenceLabel = computed(() => presenceStore.getLabel(currentChatPeerId.value))
+const currentChatSignature = computed(() => {
+  if (chatStore.currentConversation?.type !== 'SINGLE') return ''
+  return userProfileStore.getProfile(currentChatPeerId.value)?.signature?.trim() || ''
+})
 watch(
   () => [currentChatPeerId.value, presenceStore.phase, presenceStore.snapshotVersion,
     presenceStore.hasSnapshotUser(currentChatPeerId.value)] as const,
@@ -1863,9 +1869,13 @@ function matchesAllMentionKeyword(keyword: string): boolean {
 }
 
 // 切换选中会话：加载消息、请求在线状态、关闭附属面板、滚动到底部
-async function handleSelectConv(conv: any) {
+async function handleSelectConv(conv: Conversation) {
+  const selection = chatStore.selectConversation(conv.conversationId)
+  const isCurrent = messageScroll.capture()
+  scrollToBottom()
   try {
-    await chatStore.selectConversation(conv.conversationId)
+    await selection
+    if (!isCurrent()) return false
 
     closeMentionPicker()
     closeEmojiPanel()
@@ -1873,10 +1883,11 @@ async function handleSelectConv(conv: any) {
     showMembersDrawer.value = false
     resetChatSearch()
     lastMarkedReadMessageId = ''
-    scrollToBottom(true)
     updateUnreadBadge()
+    return true
   } catch (err: any) {
-    alert(err?.response?.data?.message || '加载消息失败')
+    if (isCurrent()) alert(err?.response?.data?.message || '加载消息失败')
+    return false
   }
 }
 
@@ -2257,10 +2268,13 @@ async function jumpToSearchResult(msg: Message) {
     resetChatSearch()
     return
   }
+  messageScroll.stopFollowing(false)
+  const isCurrent = messageScroll.capture()
   chatStore.mergeHistoricalMessage(msg)
   showSearchDrawer.value = false
   highlightedMessageId.value = msg.messageId
   await nextTick()
+  if (!isCurrent()) return
   document.getElementById(messageElementId(msg.messageId))?.scrollIntoView({
     behavior: 'smooth',
     block: 'center',
@@ -3013,35 +3027,32 @@ async function markCurrentConversationReadAtBottom() {
   }
 }
 
-// 滚动消息区到底部并标记已读
-function scrollToBottom(markRead = false) {
-  nextTick(() => {
-    const el = messageAreaRef.value
-    if (el) {
-      el.scrollTop = el.scrollHeight
-      if (markRead) {
-        markCurrentConversationReadAtBottom()
-      }
-    }
-  })
-}
+const messageScroll = useMessageScroll(
+  computed(() => authStore.currentUser && chatStore.currentConversation
+    ? `${authStore.currentUser.userId}:${chatStore.currentConversation.conversationId}` : ''),
+  messageAreaRef,
+  messageListRef,
+  () => { void markCurrentConversationReadAtBottom() },
+)
+const { scrollToBottom } = messageScroll
+// Shallow observation: data replacements may not resize the list (e.g. server ACKs).
+watch(() => chatStore.currentMessages, messageScroll.contentChanged, { flush: 'post' })
 
 // 消息滚动事件：滚动到顶部加载历史消息，滚动到底部标记已读
-async function onMessageScroll() {
+async function onMessageScroll(event?: Event | boolean) {
   // 顶部触发历史分页，底部触发已读；两者都依赖当前滚动位置而不是额外按钮。
   const el = messageAreaRef.value
-  if (el && el.scrollTop === 0 && !loadingOlderMessages) {
+  messageScroll.onScroll()
+  if (el && el.scrollTop === 0 && messageScroll.canLoadHistory(event === true)) {
     const conv = chatStore.currentConversation
     if (!conv) return
     const msgs = chatStore.messages.get(conv.conversationId) || []
     if (msgs.length > 0) {
-      loadingOlderMessages = true
+      const isCurrent = messageScroll.capture()
       try {
-        await chatStore.fetchMessages(conv.conversationId, msgs[0].messageId)
+        await messageScroll.preserveHistory(() => chatStore.fetchMessages(conv.conversationId, msgs[0].messageId))
       } catch (err: any) {
-        alert(err?.response?.data?.message || '加载历史消息失败')
-      } finally {
-        loadingOlderMessages = false
+        if (isCurrent()) alert(err?.response?.data?.message || '加载历史消息失败')
       }
     }
   }
@@ -3153,7 +3164,7 @@ function sendTextMessage(
   conversationDrafts.clearIfUnchanged(conv.conversationId, draft)
   closeMentionPicker()
   closeEmojiPanel()
-  scrollToBottom(true)
+  if (chatStore.currentConversation?.conversationId === conv.conversationId) scrollToBottom()
   return true
 }
 
@@ -3167,6 +3178,7 @@ async function handleSendMessage() {
   const textDraft = conversationDrafts.snapshot(conversation.conversationId)
   const attachments = [...currentAttachmentDrafts.value]
   if (!textDraft.text.trim() && !attachments.length) return
+  scrollToBottom()
   isSendingMessage.value = true
   try {
     if (textDraft.text.trim()) sendTextMessage(conversation, user, textDraft)
@@ -3295,7 +3307,8 @@ async function processAttachmentDraft(
         ...getInitialReadReceipt(conversation),
       })
       chatStore.addMessage(p2pMessage)
-      if (chatStore.currentConversation?.conversationId === conversation.conversationId) scrollToBottom(true)
+      // Background attachment completion follows only while the reader remains at the bottom.
+      if (chatStore.currentConversation?.conversationId === conversation.conversationId) messageScroll.contentChanged()
     }
     attachmentDraftStore.removeDraft(conversation.conversationId, draft.id)
     await deleteNativeDraftTask(draft)
@@ -3370,7 +3383,7 @@ function sendShakeMessage() {
   chatStore.addMessage(localMessage)
   sendOutgoingMessage(localMessage)
   closeEmojiPanel()
-  scrollToBottom(true)
+  scrollToBottom()
   triggerWindowShake()
 }
 
@@ -3464,7 +3477,7 @@ function sendMediaMessage(
   }
   chatStore.addMessage(localMessage)
   sendOutgoingMessage(localMessage)
-  if (chatStore.currentConversation?.conversationId === conv.conversationId) scrollToBottom(true)
+  if (chatStore.currentConversation?.conversationId === conv.conversationId) messageScroll.contentChanged()
 }
 
 // WebSocket message handler
@@ -3480,9 +3493,6 @@ async function handleWsMessage(msg: WsMessage) {
       const data = msg.data
       const receivedMessage = normalizeMessage(data)
       typing.removeSender(receivedMessage.conversationId, receivedMessage.senderId)
-      const isCurrentConversation =
-        chatStore.currentConversation?.conversationId === receivedMessage.conversationId
-      const wasAtBottom = isCurrentConversation && isMessageAreaNearBottom()
       const wasBeingRead = canReadConversation(receivedMessage.conversationId)
       const duplicate = chatStore.messages.get(receivedMessage.conversationId)?.some((item) => item.messageId === receivedMessage.messageId)
       const receivingUserId = String(authStore.currentUser?.userId ?? '')
@@ -3511,9 +3521,6 @@ async function handleWsMessage(msg: WsMessage) {
           ? getMessagePreviewContent(receivedMessage)
           : '收到一条新消息'
         showDesktopNotification(getConversationName(conv) || getMessageSenderName(receivedMessage), body, receivedMessage.conversationId)
-      }
-      if (chatStore.currentConversation?.conversationId === receivedMessage.conversationId && wasAtBottom) {
-        scrollToBottom(true)
       }
       // 收到他人发来的窗口抖动消息时抖动本端窗口
       if (
@@ -3614,10 +3621,8 @@ async function syncConnectedMessages(manager: WebSocketManager, epoch: number) {
     if (!current()) return
     const conversationId = chatStore.currentConversation?.conversationId
     if (conversationId) {
-      const atBottom = isMessageAreaNearBottom()
       await chatStore.fetchMessages(conversationId)
       if (!current()) return
-      if (chatStore.currentConversation?.conversationId === conversationId && atBottom) scrollToBottom(true)
     }
     updateUnreadBadge()
   } catch (error) {
@@ -3688,10 +3693,7 @@ async function handleGroupCreated(conversation: Conversation) {
   showCreateGroupDialog.value = false
   chatStore.upsertConversation(conversation)
   activeTab.value = 'chat'
-  await chatStore.selectConversation(conversation.conversationId)
-  await nextTick()
-  messageInputRef.value?.focus()
-  scrollToBottom(true)
+  if (await handleSelectConv(conversation)) messageInputRef.value?.focus()
 }
 
 // 通讯录双击联系人：创建（或复用）与该用户的单聊会话并跳转过去。
@@ -3705,10 +3707,7 @@ async function startSingleChat(user: any) {
     const conversation = existing || (await createConversation({ type: 'SINGLE', targetUserId })).data
     chatStore.upsertConversation(conversation)
     activeTab.value = 'chat'
-    await chatStore.selectConversation(conversation.conversationId)
-    await nextTick()
-    messageInputRef.value?.focus()
-    scrollToBottom(true)
+    if (await handleSelectConv(conversation)) messageInputRef.value?.focus()
   } catch (err: any) {
     alert(err?.response?.data?.message || '创建会话失败')
   }
@@ -3873,6 +3872,10 @@ onUnmounted(() => {
 watch(
   () => chatStore.currentConversation?.conversationId,
   (conversationId) => {
+    const userId = authStore.currentUser?.userId
+    if (userId && conversationId) {
+      try { localStorage.setItem(`linghui.im.lastConversation.${userId}`, conversationId) } catch { /* Storage is optional. */ }
+    }
     lastMarkedReadMessageId = ''
     showMoreDrawer.value = false
     showMembersDrawer.value = false
@@ -4268,7 +4271,6 @@ watch(
 
 .presence-online { background: var(--presence-online); }
 .presence-offline, .presence-unknown { background: var(--presence-offline); }
-.header-online { color: var(--presence-online); }
 
 .conv-info {
   flex: 1;
@@ -4548,6 +4550,7 @@ watch(
 .message-area {
   flex: 1;
   overflow-y: auto;
+  overflow-anchor: none;
   padding: 26px 28px;
 }
 
