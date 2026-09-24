@@ -85,16 +85,16 @@ describe('transfer center presentation', () => {
   it('allows a sender to pause and retry without stopping the share', () => {
     expect(transferActions(task()).map((item) => item.value)).toEqual(['pause', 'cancel', 'stopSharing'])
     expect(transferActions(task({ status: 'failed' })).map((item) => item.value)).toContain('resume')
-    expect(transferActions(task({ status: 'completed' })).map((item) => item.value)).toEqual(['pause', 'stopSharing'])
+    expect(transferActions(task({ status: 'completed' })).map((item) => item.value)).toEqual(['open', 'reveal'])
     expect(transferActions(task({ status: 'waiting' })).map((item) => item.value)).toEqual(['pause', 'stopSharing'])
     expect(transferActions(task({ status: 'paused' })).map((item) => item.value)).toEqual(['resume', 'stopSharing', 'locateSource'])
   })
 
   it('shares primary actions between message bubbles and the center', () => {
-    expect(primaryTransferAction(task({ status: 'completed' }))).toEqual({ value: 'pause', label: '暂停发送' })
+    expect(primaryTransferAction(task({ status: 'completed' }))).toEqual({ value: 'open', label: '打开' })
     expect(primaryTransferAction(task({ status: 'completed', direction: 'receive' }))?.value).toBe('open')
     expect(primaryTransferAction(task({ status: 'cancelled', direction: 'receive' }))?.value).toBe('receiveAgain')
-    expect(primaryTransferAction(task({ status: 'completed', shareState: 'STOPPED' }))).toBeUndefined()
+    expect(primaryTransferAction(task({ status: 'completed', shareState: 'STOPPED' }))?.value).toBe('open')
     expect(primaryTransferAction(task({ status: 'paused', shareState: 'RECALLED' }))).toBeUndefined()
     expect(primaryTransferAction(task({ status: 'failed', direction: 'receive', shareState: 'STOPPED' }))).toBeUndefined()
     expect(primaryTransferAction(task({ status: 'completed', direction: 'receive', shareState: 'RECALLED' }))?.value).toBe('open')

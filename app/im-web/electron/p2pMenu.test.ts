@@ -12,7 +12,7 @@ vi.mock('electron', () => ({ app: { getPath: () => environment.directory }, Brow
 }))
 vi.mock('./p2pLegacy.js', () => ({ migrateLegacyP2pResults: async () => [] }))
 import { registerP2pHandlers } from './p2pNative'
-import { P2pTaskStorage } from './p2pTaskStorage'
+import { P2pTaskStorage, type NativeTask } from './p2pTaskStorage'
 import type { P2pSourceDescriptor } from './p2pSources'
 const sender = { id: 1, once: vi.fn(), send: vi.fn(), isDestroyed: () => false }
 const event = { sender } as unknown as IpcMainInvokeEvent
@@ -39,6 +39,15 @@ async function outgoing() {
   return { path, source: sources[0]! }
 }
 describe('P2P menu file capabilities', () => {
+  it('rejects stale renderer progress after completion and preserves it through logout/login', async () => {
+    await outgoing()
+    const saved = await invoke<NativeTask>('p2p:task-save', { taskId: 'send1', transferId: 'p2p_one', direction: 'send',
+      status: 'sending', phase: 'sending', transferredBytes: 0, progress: 0, desiredState: 'paused', shareState: 'ACTIVE' })
+    expect(saved).toMatchObject({ status: 'completed', phase: 'completed', progress: 1, transferredBytes: 15 })
+    await invoke('p2p:account', null)
+    const records = await invoke<NativeTask[]>('p2p:account', '1')
+    expect(records.find(task => task.taskId === 'send1')).toMatchObject({ status: 'completed', progress: 1, transferredBytes: 15 })
+  })
   it.each(['file', 'folder'] as const)('allows a large %s summary to reach destination selection', async (kind) => {
     environment.save.mockResolvedValueOnce({ canceled: true })
     expect(await invoke('p2p:receive-start', { version: 2, transferMode: 'p2p_lan', transferId: 'p2p_large',

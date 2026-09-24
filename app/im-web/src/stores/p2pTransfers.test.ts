@@ -10,7 +10,7 @@ vi.mock('../utils/fileHash', () => ({
 }))
 
 import { useP2pTransferStore } from './p2pTransfers'
-import { prepareP2pFile, p2pOfferSummary } from '../utils/p2pProtocol'
+import { prepareP2pFile, p2pOfferSummary, P2P_CHUNK_SIZE, P2P_BUFFER_HIGH_WATER } from '../utils/p2pProtocol'
 
 type WsHandler = (message: WsMessage) => void
 
@@ -212,7 +212,10 @@ describe('P2P transfer store', () => {
     socket.emit('P2P_TRANSFER_REQUEST', { transferId: 'p2p_1', routeId: 'first' })
     socket.emit('P2P_TRANSFER_CANCEL', { transferId: 'p2p_1', routeId: 'first', reason: 'completed' })
     expect(store.states.p2p_1.status).toBe('completed')
+    const completedTaskId = store.states.p2p_1.taskId
     socket.emit('P2P_TRANSFER_REQUEST', { transferId: 'p2p_1', routeId: 'second' })
+    expect(store.states.p2p_1.taskId).not.toBe(completedTaskId)
+    expect(store.tasks.find(task => task.taskId === completedTaskId)?.status).toBe('completed')
     expect(store.states.p2p_1.routeId).toBe('second')
     socket.emit('P2P_TRANSFER_CANCEL', { transferId: 'p2p_1', routeId: 'first', reason: 'cancelled' })
     expect(store.states.p2p_1.status).toBe('connecting')
@@ -408,6 +411,189 @@ describe('P2P transfer store', () => {
     release()
     await vi.waitFor(() => expect(socket.sent.filter((call) => call.cmd === 'P2P_TRANSFER_REQUEST')).toHaveLength(2))
     expect(events).toEqual(['restored', 'suspended', 'restored'])
+    await store.dispose()
+  })
+
+  it('locks completed sends against late progress, route replays, peer/share changes and manual controls', async () => {
+    const socket = new FakeSocket()
+    const store = useP2pTransferStore()
+    store.attachSocket(socket as never)
+    await vi.waitFor(() => expect(store.serverEnabled).toBe(true))
+    await store.createOffer(draft('one', 'c1'), 'c1')
+    socket.emit('P2P_TRANSFER_REQUEST', { transferId: 'p2p_1', routeId: 'complete' })
+    const peer = FakePeerConnection.instances[0]
+    const lateMessage = peer.channel!.onmessage!
+    const lateError = peer.channel!.onerror!
+    socket.emit('P2P_TRANSFER_CANCEL', { transferId: 'p2p_1', routeId: 'complete', reason: 'completed' })
+    expect(store.states.p2p_1).toMatchObject({ status: 'completed', progress: 1, transferredBytes: 1, speedBytesPerSecond: 0 })
+    expect(store.states.p2p_1.etaSeconds).toBeUndefined()
+    expect(peer.channel!.onmessage).toBeNull()
+    expect(peer.onconnectionstatechange).toBeNull()
+    for (const phase of ['sending', 'verifying', 'committing']) lateMessage({ data: JSON.stringify({ type: 'processing', phase, processedBytes: 0 }) } as MessageEvent)
+    lateError(new Event('error'))
+    socket.emit('P2P_SIGNAL', { transferId: 'p2p_1', routeId: 'complete', signal: { control: { type: 'queued' } } })
+    socket.emit('P2P_TRANSFER_REQUEST', { transferId: 'p2p_1', routeId: 'complete' })
+    socket.emit('P2P_SHARE_STATE', { transferId: 'p2p_1', shareState: 'ACTIVE', state: 'available' })
+    socket.emit('P2P_PEER_STATUS', { conversationId: 'c1', available: false })
+    socket.emit('P2P_TRANSFER_CLAIMED', { transferId: 'p2p_1', claimed: true })
+    socket.connection(false)
+    socket.connection(true)
+    await store.pauseTransfer('p2p_1')
+    await store.cancelTransfer('p2p_1')
+    expect(await store.resumeTransfer('p2p_1')).toBe(false)
+    expect(FakePeerConnection.instances).toHaveLength(1)
+    expect(store.states.p2p_1).toMatchObject({ status: 'completed', progress: 1, transferredBytes: 1 })
+    socket.emit('P2P_SHARE_STATE', { transferId: 'p2p_1', shareState: 'STOPPED' })
+    expect(store.states.p2p_1).toMatchObject({ status: 'completed', shareState: 'STOPPED' })
+    await store.dispose()
+  })
+
+  it('updates real chunk progress and waits for the completed acknowledgement after the last byte', async () => {
+    const socket = new FakeSocket()
+    const store = useP2pTransferStore()
+    store.attachSocket(socket as never)
+    await vi.waitFor(() => expect(store.serverEnabled).toBe(true))
+    const file = new File([new Uint8Array(P2P_CHUNK_SIZE * 2)], 'two-chunks.zip')
+    await store.createOffer({ ...draft(file.name, 'c1'), file, size: file.size }, 'c1')
+    expect(store.states.p2p_1.status).toBe('waiting')
+    socket.emit('P2P_TRANSFER_REQUEST', { transferId: 'p2p_1', routeId: 'chunks' })
+    const channel = FakePeerConnection.instances[0].channel!
+    vi.spyOn(channel, 'send').mockImplementation(data => {
+      channel.sent.push(data)
+      if (data instanceof ArrayBuffer && channel.sent.filter(item => item instanceof ArrayBuffer).length === 1) channel.bufferedAmount = P2P_BUFFER_HIGH_WATER + 1
+    })
+    const control = (data: unknown) => channel.onmessage!({ data: JSON.stringify(data) } as MessageEvent)
+    control({ type: 'resume', offsets: {} })
+    await vi.waitFor(() => expect(store.states.p2p_1.transferredBytes).toBe(P2P_CHUNK_SIZE))
+    expect(store.states.p2p_1).toMatchObject({ status: 'sending', progress: 0.5 })
+    channel.bufferedAmount = 0
+    channel.dispatchEvent(new Event('bufferedamountlow'))
+    await vi.waitFor(() => expect(store.states.p2p_1.status).toBe('verifying'))
+    expect(store.states.p2p_1).toMatchObject({ progress: 1, transferredBytes: file.size })
+    control({ type: 'file_ok', index: 0, offset: file.size })
+    await vi.waitFor(() => expect(store.states.p2p_1.status).toBe('committing'))
+    control({ type: 'completed' })
+    expect(store.states.p2p_1).toMatchObject({ status: 'completed', progress: 1, transferredBytes: file.size, speedBytesPerSecond: 0 })
+    await store.dispose()
+  })
+
+  it('marks a sending task failed when reading the source fails', async () => {
+    const socket = new FakeSocket()
+    const store = useP2pTransferStore()
+    store.attachSocket(socket as never)
+    await vi.waitFor(() => expect(store.serverEnabled).toBe(true))
+    const attachment = draft('missing.zip', 'c1')
+    attachment.file.slice = () => { throw new Error('ENOENT') }
+    await store.createOffer(attachment, 'c1')
+    socket.emit('P2P_TRANSFER_REQUEST', { transferId: 'p2p_1', routeId: 'missing' })
+    FakePeerConnection.instances[0].channel!.onmessage!({ data: JSON.stringify({ type: 'resume', offsets: {} }) } as MessageEvent)
+    await vi.waitFor(() => expect(store.states.p2p_1.status).toBe('failed'))
+    expect(store.states.p2p_1.error).toContain('源文件或磁盘不可用')
+    expect(store.states.p2p_1.speedBytesPerSecond).toBe(0)
+    await store.dispose()
+  })
+
+  it('marks a receiving task failed if native disk commit rejects', async () => {
+    const prepared = await prepareP2pFile(draft('one', 'c1').file)
+    const content = { ...p2pOfferSummary(prepared), transferMode: 'p2p_lan' as const, transferId: 'p2p_one' }
+    Object.assign(window.imDesktop!, {
+      startP2pReceive: vi.fn(async () => ({ success: true, receiveId: 'receive', taskId: 'receive', finalPath: 'received.zip' })),
+      commitP2pReceive: vi.fn(async () => { throw new Error('ENOSPC') }),
+    })
+    const store = useP2pTransferStore()
+    const socket = new FakeSocket()
+    store.attachSocket(socket as never)
+    await store.receiveAttachment(content)
+    socket.emit('P2P_SIGNAL', { transferId: content.transferId, routeId: 'route_p2p_one', signal: { description: { type: 'offer', sdp: 'offer' } } })
+    const channel = new FakeDataChannel()
+    FakePeerConnection.instances[0].ondatachannel!({ channel } as unknown as RTCDataChannelEvent)
+    channel.onmessage!({ data: JSON.stringify({ type: 'transfer_end' }) } as MessageEvent)
+    await vi.waitFor(() => expect(store.states.p2p_one.status).toBe('failed'))
+    expect(store.states.p2p_one.error).toContain('磁盘空间不足')
+    expect(store.states.p2p_one.etaSeconds).toBeUndefined()
+    await store.dispose()
+  })
+
+  it('keeps a completed source completed when reconnect discovers a missing source file', async () => {
+    const prepared = await prepareP2pFile(draft('one', 'c1').file)
+    Object.assign(window.imDesktop!, {
+      setP2pAccount: vi.fn(async user => user ? [{ taskId: 'old', sourceId: 'source', transferId: 'p2p_one', direction: 'send',
+        status: 'success', name: 'one', kind: 'file', totalSize: 1, transferredBytes: 0, manifest: prepared.manifest }] : []),
+      prepareP2pSource: vi.fn(async () => { throw new Error('ENOENT') }),
+      saveP2pTask: vi.fn(async () => undefined),
+    })
+    const store = useP2pTransferStore()
+    await store.restoreAccount('a')
+    store.attachSocket(new FakeSocket() as never)
+    await vi.waitFor(() => expect(window.imDesktop!.prepareP2pSource).toHaveBeenCalled())
+    expect(store.states.p2p_one).toMatchObject({ status: 'completed', progress: 1, transferredBytes: 1 })
+    await store.dispose()
+  })
+
+  it.each(['completed', 'success', 'finished'])('restores %s history without a local task across logout/login and conversation reload', async status => {
+    const prepared = await prepareP2pFile(draft('one', 'c1').file)
+    const content = JSON.stringify({ ...p2pOfferSummary(prepared), transferMode: 'p2p_lan', transferId: 'p2p_history', transferStatus: status })
+    const message = { content, messageId: '1', conversationId: 'c1', senderId: 'sender' }
+    const store = useP2pTransferStore()
+    for (const user of ['sender', 'receiver']) {
+      await store.restoreAccount(user)
+      store.restoreMessageTransfers([message], user)
+      store.restoreMessageTransfers([message], user)
+      expect(store.states.p2p_history).toMatchObject({ status: 'completed', progress: 1, transferredBytes: 1, direction: user === 'sender' ? 'send' : 'receive' })
+      await store.dispose()
+    }
+  })
+
+  it('completes receives only after disk commit and ignores late native/data-channel events', async () => {
+    const prepared = await prepareP2pFile(draft('one', 'c1').file)
+    const content = { ...p2pOfferSummary(prepared), transferMode: 'p2p_lan' as const, transferId: 'p2p_one' }
+    let finish!: () => void
+    const committed = new Promise<{ path: string }>(resolve => { finish = () => resolve({ path: 'received.zip' }) })
+    Object.assign(window.imDesktop!, {
+      startP2pReceive: vi.fn(async () => ({ success: true, receiveId: 'receive', taskId: 'receive', finalPath: 'received.zip' })),
+      commitP2pReceive: vi.fn(() => committed),
+    })
+    const store = useP2pTransferStore()
+    const socket = new FakeSocket()
+    store.attachSocket(socket as never)
+    await store.receiveAttachment(content)
+    socket.emit('P2P_SIGNAL', { transferId: content.transferId, routeId: 'route_p2p_one', signal: { description: { type: 'offer', sdp: 'offer' } } })
+    const peer = FakePeerConnection.instances[0]
+    const channel = new FakeDataChannel()
+    peer.ondatachannel!({ channel } as unknown as RTCDataChannelEvent)
+    const lateMessage = channel.onmessage!
+    lateMessage({ data: JSON.stringify({ type: 'transfer_end' }) } as MessageEvent)
+    await vi.waitFor(() => expect(store.states.p2p_one.status).toBe('committing'))
+    finish()
+    await vi.waitFor(() => expect(store.states.p2p_one.status).toBe('completed'))
+    lateMessage({ data: JSON.stringify({ type: 'processing', phase: 'verifying', processedBytes: 0 }) } as MessageEvent)
+    socket.emit('P2P_SHARE_STATE', { transferId: content.transferId, state: 'available' })
+    socket.connection(false)
+    expect(store.states.p2p_one).toMatchObject({ status: 'completed', transferredBytes: 1, progress: 1, localPath: 'received.zip' })
+    expect(channel.sent.some(data => typeof data === 'string' && JSON.parse(data).type === 'completed')).toBe(true)
+    expect(channel.onmessage).toBeNull()
+    await store.dispose()
+  })
+
+  it('keeps a cancelled receive terminal until an explicit new receive task is created', async () => {
+    const prepared = await prepareP2pFile(draft('one', 'c1').file)
+    const content = { ...p2pOfferSummary(prepared), transferMode: 'p2p_lan' as const, transferId: 'p2p_one' }
+    let count = 0
+    Object.assign(window.imDesktop!, {
+      startP2pReceive: vi.fn(async () => ({ success: true, receiveId: `receive${++count}`, taskId: `receive${count}`, finalPath: 'received.zip' })),
+    })
+    const store = useP2pTransferStore()
+    const socket = new FakeSocket()
+    store.attachSocket(socket as never)
+    await store.receiveAttachment(content)
+    await store.cancelTransfer('p2p_one')
+    socket.emit('P2P_TRANSFER_CLAIMED', { transferId: 'p2p_one', claimed: true })
+    socket.emit('P2P_SHARE_STATE', { transferId: 'p2p_one', state: 'available' })
+    socket.emit('P2P_SIGNAL', { transferId: 'p2p_one', routeId: 'route_p2p_one', signal: { control: { type: 'queued' } } })
+    expect(store.states.p2p_one.status).toBe('cancelled')
+    await store.receiveAgain('p2p_one')
+    expect(store.states.p2p_one).toMatchObject({ status: 'connecting', taskId: 'receive2', transferredBytes: 0 })
+    expect(store.tasks.find(task => task.taskId === 'receive1')?.status).toBe('cancelled')
     await store.dispose()
   })
 })

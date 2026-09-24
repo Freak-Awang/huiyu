@@ -93,20 +93,30 @@ interface Token { userId: string; epoch: number }
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 const own = (value: object, key: string) => Object.prototype.hasOwnProperty.call(value, key)
-const finalReceiveStatuses = new Set(['completed', 'cancelled', 'stopped', 'recalled'])
+const terminalTaskStatuses = new Set(['completed', 'cancelled', 'stopped', 'recalled'])
+
+export function normalizeTaskLifecycle(record: NativeTask): NativeTask {
+  const status = ['completed', 'success', 'finished'].includes(record.status.toLowerCase()) ? 'completed' : record.status
+  const terminal = terminalTaskStatuses.has(status)
+  return { ...record, status,
+    ...(terminal ? { phase: status, routeId: undefined, speedBytesPerSecond: 0, etaSeconds: undefined, pauseReason: undefined } : {}),
+    ...(status === 'completed' ? { transferredBytes: record.totalSize, progress: 1, completedFiles: record.fileCount } : {}),
+  }
+}
 
 /** Allows UI/control fields only; never trusts a renderer-supplied receive checkpoint or path. */
 export function mergeRendererTaskPatch(record: NativeTask, patch: Partial<NativeTask>): NativeTask {
   const allowed = ['status', 'phase', 'pauseReason', 'desiredState', 'error', 'pendingControls', 'shareState'] as const
-  const result = { ...record }
+  const result = normalizeTaskLifecycle(record)
+  const terminal = terminalTaskStatuses.has(result.status)
   for (const key of allowed) {
     if (record.direction === 'receive' && key === 'status' && patch.status === 'completed' && record.status !== 'completed') continue
+    if (terminal && ['status', 'phase', 'pauseReason', 'desiredState'].includes(key)) continue
+    if (terminal && key === 'error' && patch.status && patch.status !== result.status) continue
     if (own(patch, key)) Object.assign(result, { [key]: copy(patch[key] ?? null) ?? undefined })
   }
-  if (record.direction === 'receive' && finalReceiveStatuses.has(record.status)
-    && (record.status === 'completed' || !finalReceiveStatuses.has(result.status))) result.status = record.status
   if (result.cleanupPending) result.error = String(result.cleanupError || '临时文件待清理，请恢复原保存位置后重试清理')
-  return result
+  return normalizeTaskLifecycle(result)
 }
 
 /** Account-isolated encrypted task ledger. No task-count eviction is performed. */
@@ -242,7 +252,7 @@ export class P2pTaskStorage {
 
   private async hydrate(token: Token, record: StoredTask): Promise<NativeTask> {
     const { manifestRef, ...plain } = record
-    const result = copy(plain)
+    const result = normalizeTaskLifecycle(copy(plain))
     if (manifestRef) {
       if (!/^[a-f0-9]{64}$/.test(manifestRef)) throw new Error('本地文件清单标识无效')
       const value = await this.readEncrypted(token, `${manifestRef}.manifest.enc`) as { version?: number; owner?: string; manifest?: NativeP2pManifest } | undefined

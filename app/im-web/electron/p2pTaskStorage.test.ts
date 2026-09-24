@@ -174,13 +174,26 @@ describe('encrypted P2P task storage', () => {
   it('retains terminal share updates and cleanup guidance until native cleanup clears the record', async () => {
     const cancelled = await storage.upsert('account-a', { ...task(), status: 'cancelled', cleanupPending: true })
     const recalled = mergeRendererTaskPatch(cancelled, { status: 'recalled', shareState: 'RECALLED', cleanupPending: false, cleanupError: '', error: '' })
-    expect(recalled.status).toBe('recalled')
+    expect(recalled.status).toBe('cancelled')
+    expect(recalled.shareState).toBe('RECALLED')
     expect(recalled.cleanupPending).toBe(true)
     expect(recalled.error).toContain('重试清理')
     const cleaned = await storage.upsert('account-a', { ...recalled, cleanupPending: false, cleanupError: undefined, error: undefined })
     expect(mergeRendererTaskPatch(cleaned, { error: undefined }).error).toBeUndefined()
     const sender = await storage.upsert('account-a', { ...task('sender'), direction: 'send', status: 'completed' })
-    expect(mergeRendererTaskPatch(sender, { status: 'paused' }).status).toBe('paused')
+    expect(mergeRendererTaskPatch(sender, { status: 'paused' }).status).toBe('completed')
+  })
+
+  it.each(['completed', 'success', 'finished'])('restores %s with normalized terminal progress after a new storage instance', async status => {
+    await storage.upsert('account-a', { ...task('history'), direction: 'send', status, transferredBytes: 1, progress: 0.3, speedBytesPerSecond: 100, etaSeconds: 20 })
+    const reopened = new P2pTaskStorage(directory)
+    const [record] = await reopened.load('account-a')
+    expect(record).toMatchObject({ status: 'completed', phase: 'completed', transferredBytes: 3, progress: 1, speedBytesPerSecond: 0 })
+    expect(record.etaSeconds).toBeUndefined()
+    for (const status of ['sending', 'paused', 'failed', 'cancelled', 'committing']) {
+      expect(mergeRendererTaskPatch(record, { status, phase: status, shareState: 'ACTIVE', progress: 0, transferredBytes: 0 }))
+        .toMatchObject({ status: 'completed', phase: 'completed', transferredBytes: 3, progress: 1, shareState: 'ACTIVE' })
+    }
   })
 
   it('clears obsolete route and error fields rather than restoring them on the next launch', async () => {

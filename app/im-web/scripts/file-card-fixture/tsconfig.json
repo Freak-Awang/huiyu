@@ -1,0 +1,7 @@
+{
+  "extends": "../../tsconfig.app.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "../../node_modules/.tmp/file-card-ui.tsbuildinfo"
+  },
+  "include": ["./**/*.ts", "../../src/types/**/*.d.ts"]
+}

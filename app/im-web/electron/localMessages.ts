@@ -23,6 +23,7 @@ export interface LocalMessageRecord {
   clientMsgId?: string
   createdAt: string
   status?: string
+  transferStatus?: string
   replyTo?: unknown
   readCount?: number
   recipientCount?: number

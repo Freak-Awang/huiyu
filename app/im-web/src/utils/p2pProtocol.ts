@@ -31,6 +31,9 @@ export interface P2pManifest {
 }
 
 export interface P2pAttachmentContent {
+  /** Optional persisted lifecycle from compatible servers/history imports. */
+  transferStatus?: string
+  status?: string
   version: 1 | 2
   transferMode: 'p2p_lan'
   transferId: string

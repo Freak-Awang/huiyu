@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, markRaw, ref } from 'vue'
 import type { AttachmentDraft } from './attachmentDrafts'
 import type { WebSocketManager, WsMessage } from '../utils/websocket'
+import { isCompletedTransferStatus, isTerminalTransferStatus, transferPercent } from '../utils/fileTransfer'
 import {
   P2P_ACK_WINDOW,
   P2P_BUFFER_HIGH_WATER,
@@ -197,7 +198,7 @@ export const useP2pTransferStore = defineStore('p2pTransfers', () => {
     return pending
   }
 
-  function setState(transferId: string, changes: Partial<P2pTransferState>) {
+  function setState(transferId: string, changes: Partial<P2pTransferState>, newTask = false) {
     const current = states.value[transferId] || {
       transferId,
       direction: sources.has(transferId) ? 'send' : 'receive',
@@ -207,17 +208,56 @@ export const useP2pTransferStore = defineStore('p2pTransfers', () => {
       totalBytes: 0,
       desiredState: 'running' as const,
     }
+    // Only explicit task creation may reset a terminal lifecycle. Share events may
+    // still update availability/control metadata, never progress or task identity.
+    if (!newTask && isTerminalTransferStatus(current.status)) {
+      const metadata: Partial<P2pTransferState> = {}
+      for (const key of ['shareState', 'pendingControls', 'cleanupPending', 'cleanupError'] as const) {
+        if (key in changes) Object.assign(metadata, { [key]: changes[key] })
+      }
+      if (!changes.status || changes.status === current.status) {
+        for (const key of ['localPath', 'error'] as const) {
+          if (key in changes) Object.assign(metadata, { [key]: changes[key] })
+        }
+      }
+      changes = metadata
+    }
     const next = { ...current, ...changes, phase: changes.status || current.status }
-    if (changes.transferredBytes != null) {
+    next.totalBytes = Number.isFinite(next.totalBytes) ? Math.max(0, next.totalBytes) : 0
+    next.transferredBytes = Number.isFinite(next.transferredBytes) ? Math.max(0, Math.min(next.totalBytes, next.transferredBytes)) : 0
+    // Keep the wire/native ratio (0..1); the chat card exposes a 0..100 percentage.
+    next.progress = transferPercent(next.transferredBytes, next.totalBytes) / 100
+    if (next.status === 'completed') {
+      next.progress = 1
+      next.transferredBytes = next.totalBytes
+      next.completedFiles = next.fileCount
+    }
+    if (isTerminalTransferStatus(next.status)) {
+      next.routeId = undefined
+      next.pauseReason = undefined
+      next.phaseProcessedBytes = undefined
+      next.phaseTotalBytes = undefined
+      next.currentFile = undefined
+      clearResumeTimer(transferId)
+      retryCounts.delete(transferId)
+      connectionDeadlines.delete(transferId)
+      removeQueuedTransfer(transferId)
+      requestEpochs.set(transferId, (requestEpochs.get(transferId) || 0) + 1)
+    }
+    if (changes.transferredBytes != null && ['sending', 'receiving'].includes(next.status)) {
       const now = Date.now()
       const sample = speedSamples.get(transferId)
-      if (sample && now - sample.time >= 500 && changes.transferredBytes >= sample.bytes) {
-        next.speedBytesPerSecond = (changes.transferredBytes - sample.bytes) * 1000 / (now - sample.time)
+      if (sample && now - sample.time >= 500 && next.transferredBytes >= sample.bytes) {
+        next.speedBytesPerSecond = (next.transferredBytes - sample.bytes) * 1000 / (now - sample.time)
         next.etaSeconds = next.speedBytesPerSecond > 0 ? Math.ceil((next.totalBytes - next.transferredBytes) / next.speedBytesPerSecond) : undefined
-        speedSamples.set(transferId, { time: now, bytes: changes.transferredBytes })
-      } else if (!sample || changes.transferredBytes < sample.bytes) speedSamples.set(transferId, { time: now, bytes: changes.transferredBytes })
+        speedSamples.set(transferId, { time: now, bytes: next.transferredBytes })
+      } else if (!sample || next.transferredBytes < sample.bytes) speedSamples.set(transferId, { time: now, bytes: next.transferredBytes })
     }
-    if (next.status !== 'sending' && next.status !== 'receiving') next.speedBytesPerSecond = 0
+    if (next.status !== 'sending' && next.status !== 'receiving') {
+      next.speedBytesPerSecond = 0
+      next.etaSeconds = undefined
+      speedSamples.delete(transferId)
+    }
     states.value = { ...states.value, [transferId]: next }
     if ((changes.status && changes.status !== current.status) || changes.desiredState !== undefined
       || changes.pendingControls || changes.shareState || changes.taskId) void persistState(transferId)
@@ -225,6 +265,21 @@ export const useP2pTransferStore = defineStore('p2pTransfers', () => {
 
   function stateFor(transferId: string) {
     return states.value[transferId]
+  }
+
+  function restoreMessageTransfers(messages: Array<{ content: string; messageId: string; conversationId: string; senderId: string; status?: string; transferStatus?: string }>, currentUserId: string) {
+    for (const message of messages) {
+      const content = parseP2pAttachmentContent(message.content)
+      if (!content || !isCompletedTransferStatus(message.transferStatus || content.transferStatus || content.status || message.status)) continue
+      // Local tasks are device-specific; an explicitly started new receive has its
+      // own lifecycle. A missing local task must not erase a historical completion.
+      const current = states.value[content.transferId]
+      if (current?.taskId || (current && isTerminalTransferStatus(current.status))) continue
+      setState(content.transferId, { status: 'completed', content, messageId: message.messageId,
+        conversationId: message.conversationId, direction: message.senderId === currentUserId ? 'send' : 'receive',
+        name: content.name, kind: content.kind, totalBytes: content.totalSize, fileCount: content.fileCount,
+        directoryCount: content.directoryCount, error: undefined })
+    }
   }
 
   function resolveId(id: string) {
@@ -283,13 +338,14 @@ export const useP2pTransferStore = defineStore('p2pTransfers', () => {
         transferMode: 'p2p_lan' as const, transferId: record.transferId,
         ...p2pOfferSummary({ manifest, files: [] }),
       } : undefined)
-      const terminal = TERMINAL.has(record.status as P2pTransferStatus)
+      const completed = isCompletedTransferStatus(record.status)
+      const terminal = isTerminalTransferStatus(record.status)
+      const status = completed ? 'completed' : terminal ? record.status as P2pTransferStatus : 'paused'
       const state: P2pTransferState = { ...record, content,
-        status: terminal ? record.status as P2pTransferStatus : 'paused',
-        phase: terminal ? record.status as P2pTransferStatus : 'paused',
-        pauseReason: terminal ? undefined : 'restart', desiredState: record.status === 'completed' ? 'running' : 'paused',
-        totalBytes: record.totalSize, transferredBytes: record.transferredBytes || 0,
-        progress: record.status === 'completed' ? 1 : record.totalSize ? (record.transferredBytes || 0) / record.totalSize : 0,
+        status, phase: status, routeId: undefined, speedBytesPerSecond: 0, etaSeconds: undefined,
+        pauseReason: terminal ? undefined : 'restart', desiredState: completed ? 'running' : 'paused',
+        totalBytes: record.totalSize, transferredBytes: completed ? record.totalSize : Math.max(0, Math.min(record.totalSize, record.transferredBytes || 0)),
+        progress: completed ? 1 : transferPercent(record.transferredBytes, record.totalSize) / 100,
         localPath: record.localPath, error: record.error || (terminal ? undefined : '已恢复进度，等待手动继续'),
       }
       restored[record.transferId] = state
@@ -358,7 +414,7 @@ export const useP2pTransferStore = defineStore('p2pTransfers', () => {
           if (epoch !== accountEpoch || manager !== socket) return
           await registerSource(source)
         } catch (error) {
-          setState(source.transferId, { status: 'unavailable', pauseReason: 'error', error: readableError(error) })
+          if (epoch === accountEpoch && manager === socket) setState(source.transferId, { status: 'unavailable', pauseReason: 'error', error: readableError(error) })
         }
       }
       for (const [transferId, state] of Object.entries(states.value)) {
@@ -540,8 +596,8 @@ export const useP2pTransferStore = defineStore('p2pTransfers', () => {
       totalBytes: content.totalSize,
       receiveId: selected.receiveId,
       localPath: selected.finalPath,
-      error: undefined,
-    })
+      error: undefined, cleanupPending: false, cleanupError: undefined,
+    }, true)
     await requestTransfer(content.transferId)
     return true
   }
@@ -587,6 +643,7 @@ export const useP2pTransferStore = defineStore('p2pTransfers', () => {
   }
 
   async function resumeTask(transferId: string, automatic = false): Promise<boolean> {
+    if (isTerminalTransferStatus(states.value[transferId]?.status)) return false
     const epoch = accountEpoch
     if (['STOPPED', 'RECALLED'].includes(states.value[transferId]?.shareState || '')) throw new Error('分享已停止，无法继续')
     await flushControls(transferId)
@@ -642,12 +699,20 @@ export const useP2pTransferStore = defineStore('p2pTransfers', () => {
     const data = message.data
     if (!data?.routeId || !data?.transferId || data.ok != null) return
     const transferId = String(data.transferId)
+    if (retiredRoutes.has(String(data.routeId))) return
     const source = sources.get(transferId)
     if (!source) return
     if (states.value[transferId]?.desiredState === 'paused' || ['STOPPED', 'RECALLED'].includes(states.value[transferId]?.shareState || '')) {
       void endRoute(transferId, 'paused', String(data.routeId))
       return
     }
+    const previous = states.value[transferId]
+    if (previous?.status === 'completed') {
+      // A real new receive request is a separate task; retain the finished record.
+      if (previous.taskId) history.value = [...history.value.filter((item) => item.taskId !== previous.taskId), { ...previous }]
+      setState(transferId, { taskId: `send_${crypto.randomUUID()}`, status: 'waiting',
+        transferredBytes: 0, completedFiles: 0, error: undefined, desiredState: 'running' }, true)
+    } else if (previous && isTerminalTransferStatus(previous.status)) return
     const activeRuntime = runtimes.get(transferId)
     const activeTransferId = activeOutboundByConversation.get(source.conversationId)
     if (activeTransferId === transferId && activeRuntime?.routeId === String(data.routeId)) {
@@ -1139,6 +1204,10 @@ export const useP2pTransferStore = defineStore('p2pTransfers', () => {
     if (!runtime) return
     retiredRoutes.add(runtime.routeId)
     runtime.closed = true
+    if (runtime.channel) {
+      runtime.channel.onopen = runtime.channel.onmessage = runtime.channel.onclose = runtime.channel.onerror = null
+    }
+    runtime.pc.onicecandidate = runtime.pc.onconnectionstatechange = runtime.pc.ondatachannel = null
     runtime.channel?.close()
     runtime.pc.close()
     runtimes.delete(transferId)
@@ -1244,6 +1313,7 @@ export const useP2pTransferStore = defineStore('p2pTransfers', () => {
 
   function scheduleResume(transferId: string, delay?: number) {
     const state = states.value[transferId]
+    if (isTerminalTransferStatus(state?.status)) return
     if (resumeTimers.has(transferId) || !incoming.has(transferId) || state?.desiredState !== 'running'
       || state.pauseReason !== 'network') return
     const count = retryCounts.get(transferId) || 0
@@ -1253,7 +1323,8 @@ export const useP2pTransferStore = defineStore('p2pTransfers', () => {
     }
     const timer = globalThis.setTimeout(async () => {
       resumeTimers.delete(transferId)
-      if (!socket?.isConnected() || !incoming.has(transferId) || states.value[transferId]?.desiredState !== 'running') return
+      if (!socket?.isConnected() || !incoming.has(transferId) || states.value[transferId]?.desiredState !== 'running'
+        || isTerminalTransferStatus(states.value[transferId]?.status)) return
       retryCounts.set(transferId, count + 1)
       await resumeTask(transferId, true).catch(() => {
         if (states.value[transferId]?.pauseReason === 'peer' || states.value[transferId]?.status === 'claimed') return
@@ -1266,6 +1337,7 @@ export const useP2pTransferStore = defineStore('p2pTransfers', () => {
 
   async function pauseTransfer(transferId: string) {
     transferId = resolveCurrentId(transferId)
+    if (isTerminalTransferStatus(states.value[transferId]?.status)) return
     clearResumeTimer(transferId)
     requestEpochs.set(transferId, (requestEpochs.get(transferId) || 0) + 1)
     const routeId = states.value[transferId]?.routeId
@@ -1284,6 +1356,7 @@ export const useP2pTransferStore = defineStore('p2pTransfers', () => {
 
   async function cancelTransfer(transferId: string) {
     transferId = resolveCurrentId(transferId)
+    if (isTerminalTransferStatus(states.value[transferId]?.status)) return
     const epoch = accountEpoch
     clearResumeTimer(transferId)
     const runtime = runtimes.get(transferId)
@@ -1307,18 +1380,25 @@ export const useP2pTransferStore = defineStore('p2pTransfers', () => {
   }
 
   async function openCompleted(transferId: string) {
-    const result = await window.imDesktop?.openP2pResult?.(transferId)
-    if (!result?.success) {
-      updateTaskRecord(transferId, { error: result?.error || '本地文件不可用，可定位文件或重新接收' })
-      throw new Error(result?.error || '本地文件不可用，可定位文件或重新接收')
+    try {
+      const result = await window.imDesktop?.openP2pResult?.(transferId)
+      if (!result?.success) throw new Error(result?.error || '本地文件不可用，可定位文件或重新接收')
+      return result.path
+    } catch (error) {
+      updateTaskRecord(transferId, { error: readableError(error) })
+      throw error
     }
-    return result.path
   }
 
   async function revealCompleted(transferId: string) {
-    const result = await window.imDesktop?.revealP2pResult?.(transferId)
-    if (!result?.success) throw new Error(result?.error || '本地文件不可用')
-    return result.path
+    try {
+      const result = await window.imDesktop?.revealP2pResult?.(transferId)
+      if (!result?.success) throw new Error(result?.error || '本地文件不可用')
+      return result.path
+    } catch (error) {
+      updateTaskRecord(transferId, { error: readableError(error) })
+      throw error
+    }
   }
 
   function readableError(error: unknown) {
@@ -1430,8 +1510,8 @@ export const useP2pTransferStore = defineStore('p2pTransfers', () => {
     incoming.delete(transferId)
     sources.delete(transferId)
     setState(transferId, { shareState, routeId: undefined, desiredState: 'paused',
-      status: state.status === 'completed' && state.direction === 'receive' ? 'completed' : shareState === 'RECALLED' ? 'recalled' : 'stopped',
-      error: shareState === 'RECALLED' ? '文件消息已撤回' : '发送方已取消发送' })
+      status: state.status === 'completed' ? 'completed' : shareState === 'RECALLED' ? 'recalled' : 'stopped',
+      error: state.status === 'completed' ? state.error : shareState === 'RECALLED' ? '文件消息已撤回' : '发送方已取消发送' })
     finishOutbound(transferId)
     if (received) {
       await receiveSuspensions.get(received.receiveId)?.catch(() => undefined)
@@ -1677,6 +1757,7 @@ export const useP2pTransferStore = defineStore('p2pTransfers', () => {
     discardPreparedDraft,
     discardPreparedConversation,
     stateFor,
+    restoreMessageTransfers,
     syncShareStates,
     dispose,
   }

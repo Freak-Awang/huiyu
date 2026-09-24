@@ -97,13 +97,16 @@ class NativeClient {
       this.records.set(task.taskId, task)
     }
     if (patch.transferId !== task.transferId || patch.direction !== task.direction) throw new Error('任务身份不匹配')
+    const wasTerminal = finalStatuses.has(task.status)
     Object.assign(task, mergeRendererTaskPatch(task, patch))
     if (patch.pendingControls) {
       if (patch.pendingControls.length > 100 || patch.pendingControls.some((control) => !['P2P_ROUTE_END', 'P2P_SHARE_STOP'].includes(control.cmd)
         || control.data?.transferId !== task!.transferId)) throw new Error('传输控制队列无效')
     }
     if (task.direction === 'send') {
-      task.transferredBytes = Math.min(task.totalSize, Math.max(0, Number(patch.transferredBytes ?? task.transferredBytes)))
+      const bytes = Number(patch.transferredBytes ?? task.transferredBytes)
+      if (!wasTerminal) task.transferredBytes = Number.isFinite(bytes) ? Math.min(task.totalSize, Math.max(0, bytes)) : task.transferredBytes
+      if (task.status === 'completed') task.transferredBytes = task.totalSize
       task.progress = task.status === 'completed' ? 1 : task.totalSize ? task.transferredBytes / task.totalSize : 0
     }
     return this.persist(task)

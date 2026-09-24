@@ -10,6 +10,16 @@ import { normalizeConversation } from './conversation'
 import { formatChatTime } from '../utils/chatTime'
 
 describe('message API normalization', () => {
+  it.each(['completed', 'success', 'finished', 'SUCCESS'])('preserves historical file lifecycle %s through cache normalization', status => {
+    const content = JSON.stringify({ version: 2, transferMode: 'p2p_lan', transferId: 'p2p_one', kind: 'file', name: 'one.zip', totalSize: 100, fileCount: 1, directoryCount: 0 })
+    for (const raw of [{ status }, { transferStatus: status }, { content: JSON.stringify({ ...JSON.parse(content), transferStatus: status }) }]) {
+      const message = normalizeMessage({ messageType: 'FILE', content, ...raw })
+      expect(message.transferStatus).toBe('completed')
+      expect(normalizeMessage(message).transferStatus).toBe('completed')
+    }
+    expect(normalizeMessage({ messageType: 'FILE', content, status: 'SENT' }).transferStatus).toBeUndefined()
+    expect(normalizeMessage({ messageType: 'TEXT', status }).transferStatus).toBeUndefined()
+  })
   it.each(['2026-09-22T15:38:00', '2026-09-22T15:38:00+08:00', '2026-09-22T07:38:00Z'])(
     'keeps live messages, history, cache and both conversation preview shapes consistent: %s', time => {
       const live = normalizeMessage({ createdAt: time })

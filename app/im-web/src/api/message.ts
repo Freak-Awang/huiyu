@@ -3,10 +3,11 @@
  * 同时提供后端原始消息到前端标准 Message 类型的规范化转换，以及文本消息内容的构建与解析。
  */
 import http from './index'
-import type { P2pAttachmentContent } from '../utils/p2pProtocol'
+import { parseP2pAttachmentContent, type P2pAttachmentContent } from '../utils/p2pProtocol'
 import { toServerUrl } from '../config/runtime'
 import { emojiToPlainText } from '../features/emoji/utils/emojiMessage'
 import { normalizeChatTime } from '../utils/chatTime'
+import { fileTransferStatus, isCompletedTransferStatus, type FileTransferStatus } from '../utils/fileTransfer'
 
 export function getMessagePolicy() {
   return http.get<{ recallWindowMs: number; serverTime: number }>('/api/messages/policy')
@@ -42,6 +43,7 @@ export interface Message {
   createdAt: string
   /** 消息状态 */
   status?: MessageStatus
+  transferStatus?: FileTransferStatus
   /** 回复/引用的原消息 */
   replyTo?: MessageReply | null
   /** 已读人数 */
@@ -137,6 +139,7 @@ export interface MessagePage {
  * 后端返回的原始消息数据结构，字段命名与类型可能不统一，需经 normalizeMessage 转换。
  */
 export interface RawMessage {
+  transferStatus?: string | null
   id?: number | string
   messageId?: number | string
   conversationId?: number | string
@@ -176,6 +179,9 @@ export function normalizeMessage(raw: RawMessage): Message {
   const content = raw.content || ''
   const parsedText = parseTextContent(raw.messageType || 'TEXT', content)
   const messageType = raw.messageType || 'TEXT'
+  const attachment = ['FILE', 'FOLDER'].includes(messageType) ? parseP2pAttachmentContent(content) : null
+  const lifecycle = attachment && (raw.transferStatus || attachment.transferStatus || attachment.status
+    || (isCompletedTransferStatus(raw.status || undefined) ? raw.status : undefined))
 
   return {
     messageId: String(raw.messageId ?? raw.id ?? ''),
@@ -201,6 +207,7 @@ export function normalizeMessage(raw: RawMessage): Message {
     clientMsgId: raw.clientMsgId || undefined,
     createdAt: timestamp,
     status: raw.status || undefined,
+    ...(lifecycle ? { transferStatus: fileTransferStatus(lifecycle) } : {}),
     replyTo: parsedText.replyTo,
     readCount: Number(raw.readCount || 0),
     recipientCount: Number(raw.recipientCount || 0),

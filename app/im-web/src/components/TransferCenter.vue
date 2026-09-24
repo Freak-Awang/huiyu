@@ -9,7 +9,7 @@
         <button v-if="item.conversationId" type="button" class="transfer-conversation" @click="$emit('conversation', item.conversationId)">{{ item.conversationName || '查看所属会话' }}</button>
         <p class="transfer-status" :class="{ error: item.status === 'failed' || item.status === 'unavailable' }">{{ transferStatusLabel(item) }}</p>
         <progress v-if="transferProgressValue(item) !== undefined" :value="transferProgressValue(item)" max="1" :aria-label="`${item.name} ${transferStatusLabel(item)}进度`" />
-        <p class="transfer-detail">{{ transferProgressText(item) }}</p>
+        <p v-if="transferProgressText(item)" class="transfer-detail">{{ transferProgressText(item) }}</p>
         <p v-if="item.currentFile" class="transfer-detail" :title="item.currentFile">当前文件：{{ item.currentFile }}</p>
         <p v-if="item.error && (!item.cleanupPending || item.error !== item.cleanupError)" class="transfer-error" role="status">{{ item.error }}</p>
         <p v-if="item.cleanupPending" class="transfer-error" role="status">{{ item.cleanupError || '临时文件尚未清理，请确认磁盘可用后重试。' }}</p>
@@ -62,7 +62,6 @@ export function transferStatusLabel(item: TransferCenterItem): string {
   return item.cleanupPending ? `${label} · 临时文件待清理` : label
 }
 function transferBaseStatusLabel(item: TransferCenterItem): string {
-  if (item.status === 'completed' && item.direction === 'send' && ['STOPPED', 'RECALLED'].includes(item.shareState || '')) return '发送完成 · 已取消'
   if (item.status === 'paused' && item.pauseReason === 'network') return item.desiredState === 'running' ? '连接中断，等待重连' : '连接中断，等待手动继续'
   if (item.status === 'paused' && item.pauseReason === 'peer') return '对方已暂停'
   const labels: Record<string, string> = {
@@ -70,7 +69,7 @@ function transferBaseStatusLabel(item: TransferCenterItem): string {
     waiting: item.direction === 'send' ? '等待对方接收' : '等待接收', queued: '排队中',
     connecting: '正在连接对方', sending: '正在发送', receiving: '正在接收',
     verifying: '正在校验接收文件', committing: '正在保存',
-    completed: item.direction === 'send' ? '发送完成 · 仍在分享' : '接收完成',
+    completed: item.direction === 'send' ? '已发送' : '已接收',
     failed: '传输失败', cancelled: '已取消', claimed: '正在其他设备接收',
     unavailable: '文件暂不可用', stopped: '已取消', recalled: '消息已撤回',
     paused: item.pauseReason === 'restart' || item.pauseReason === 'restored' ? '已恢复任务，等待手动继续' : '已暂停',
@@ -98,6 +97,7 @@ export function transferProgressValue(item: TransferCenterItem): number | undefi
   return Math.max(0, Math.min(1, Number.isFinite(item.progress) ? item.progress! : (item.transferredBytes || 0) / item.totalBytes!))
 }
 export function transferProgressText(item: TransferCenterItem) {
+  if (['completed', 'cancelled', 'stopped', 'recalled'].includes(item.status)) return ''
   if (item.totalBytes === 0) {
     if (item.kind !== 'folder') return '空文件'
     const entries = ['完整目录结构（含空目录）']
@@ -125,18 +125,19 @@ export function transferActions(item: TransferCenterItem): Array<{ value: Transf
   const shareEnded = ['STOPPED', 'RECALLED'].includes(item.shareState || '')
   if (shareEnded && item.status !== 'completed') return actions
   const source = !item.draft && item.direction === 'send'
-  const idleSource = source && ['waiting', 'completed'].includes(item.status)
+  const idleSource = source && item.status === 'waiting'
   if (!shareEnded && (idleSource || ['queued', 'preparing', 'hashing', 'connecting', 'sending', 'receiving', 'verifying', 'committing'].includes(item.status))) actions.push({ value: 'pause', label: idleSource ? '暂停发送' : '暂停' })
   if (['paused', 'failed', 'unavailable'].includes(item.status)) actions.push({ value: 'resume', label: item.status === 'paused' ? '继续' : '重试' })
   if (item.status === 'waiting' && item.direction === 'receive') actions.push({ value: 'resume', label: '接收' })
   const canCancelSource = !source || ['queued', 'connecting', 'sending', 'verifying', 'committing'].includes(item.status)
   if (canCancelSource && !['completed', 'cancelled', 'stopped', 'recalled', 'claimed'].includes(item.status)) actions.push({ value: 'cancel', label: '取消' })
-  if (!item.draft && item.direction === 'send' && !shareEnded && !['stopped', 'recalled', 'cancelled'].includes(item.status)) {
+  if (!item.draft && item.direction === 'send' && !shareEnded && !['completed', 'stopped', 'recalled', 'cancelled'].includes(item.status)) {
     actions.push({ value: 'stopSharing', label: '取消发送' })
     if (['failed', 'unavailable', 'paused'].includes(item.status)) actions.push({ value: 'locateSource', label: '重新定位源文件' })
   }
+  if (!item.draft && item.status === 'completed') actions.push({ value: 'open', label: '打开' }, { value: 'reveal', label: '定位' })
   if (!item.draft && item.direction === 'receive') {
-    if (item.status === 'completed') actions.push({ value: 'open', label: '打开' }, { value: 'reveal', label: '位置' }, { value: 'locateResult', label: '重新定位' })
+    if (item.status === 'completed') actions.push({ value: 'locateResult', label: '重新定位' })
     if (!shareEnded && ['completed', 'cancelled'].includes(item.status)) actions.push({ value: 'receiveAgain', label: '重新接收' })
     if (['failed', 'paused', 'unavailable'].includes(item.status)) actions.push({ value: 'changeDestination', label: '更改保存位置' })
   }

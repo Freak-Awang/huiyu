@@ -456,24 +456,9 @@
                     />
                   </template>
                   <template v-else-if="msg.messageType === 'FILE'">
-                    <div
-                      v-if="getP2pInfo(msg.content)"
-                      class="file-bubble p2p-file-bubble"
-                    >
-                      <span class="file-bubble-main">
-                        <span class="file-bubble-name">{{ getP2pInfo(msg.content)?.name }}</span>
-                        <span class="file-bubble-meta">{{ formatFileSize(getP2pInfo(msg.content)?.totalSize || 0) }}</span>
-                        <span class="file-bubble-meta">{{ transferStatusLabel(getP2pBubbleItem(msg)) }} · {{ transferProgressText(getP2pBubbleItem(msg)) }}</span>
-                        <span v-if="getP2pState(msg)?.error" class="file-bubble-meta p2p-error">{{ getP2pState(msg)?.error }}</span>
-                      </span>
-                      <span class="p2p-file-actions">
-                        <button type="button" class="p2p-action" :disabled="isP2pPrimaryDisabled(msg)" @click="handleP2pPrimary(msg)">{{ getP2pActionLabel(msg) }}</button>
-                        <button v-if="canRevealP2p(msg)" type="button" class="p2p-cancel" @click="revealP2pMessage(msg)">位置</button>
-                        <button v-if="canCancelP2p(msg)" type="button" class="p2p-cancel" @click="cancelP2pMessage(msg)">取消</button>
-                        <button v-if="canStopSharingP2p(msg)" type="button" class="p2p-cancel" @click="handleTransferAction('stopSharing', getP2pBubbleItem(msg))">取消发送</button>
-                        <button type="button" class="p2p-cancel" @click="showTransferCenter = true">详情</button>
-                      </span>
-                    </div>
+                    <FileMessageCard v-if="getP2pInfo(msg.content)" :item="getP2pBubbleItem(msg)"
+                      :disabled="isP2pCardDisabled(msg)" :busy="isP2pCardBusy(msg)"
+                      @action="handleP2pCardAction(msg, $event)" @details="showTransferCenter = true" />
                     <div
                       v-else
                       class="file-bubble legacy-attachment-disabled"
@@ -485,23 +470,9 @@
                     </div>
                   </template>
                   <template v-else-if="msg.messageType === 'FOLDER'">
-                    <div v-if="getP2pInfo(msg.content)" class="folder-bubble">
-                      <div class="file-bubble folder-bubble-card p2p-file-bubble">
-                        <span class="file-bubble-main">
-                          <span class="file-bubble-name">{{ getP2pInfo(msg.content)?.name }}</span>
-                          <span class="file-bubble-meta">{{ getP2pInfo(msg.content)?.fileCount }} 个文件 · {{ getP2pInfo(msg.content)?.directoryCount || 0 }} 个目录 · {{ formatFileSize(getP2pInfo(msg.content)?.totalSize || 0) }}</span>
-                          <span class="file-bubble-meta">{{ transferStatusLabel(getP2pBubbleItem(msg)) }} · {{ transferProgressText(getP2pBubbleItem(msg)) }}</span>
-                          <span v-if="getP2pState(msg)?.error" class="file-bubble-meta p2p-error">{{ getP2pState(msg)?.error }}</span>
-                        </span>
-                        <span class="p2p-file-actions">
-                          <button type="button" class="p2p-action" :disabled="isP2pPrimaryDisabled(msg)" @click="handleP2pPrimary(msg)">{{ getP2pActionLabel(msg) }}</button>
-                          <button v-if="canRevealP2p(msg)" type="button" class="p2p-cancel" @click="revealP2pMessage(msg)">位置</button>
-                          <button v-if="canCancelP2p(msg)" type="button" class="p2p-cancel" @click="cancelP2pMessage(msg)">取消</button>
-                        <button v-if="canStopSharingP2p(msg)" type="button" class="p2p-cancel" @click="handleTransferAction('stopSharing', getP2pBubbleItem(msg))">取消发送</button>
-                        <button type="button" class="p2p-cancel" @click="showTransferCenter = true">详情</button>
-                        </span>
-                      </div>
-                    </div>
+                    <FileMessageCard v-if="getP2pInfo(msg.content)" :item="getP2pBubbleItem(msg)"
+                      :disabled="isP2pCardDisabled(msg)" :busy="isP2pCardBusy(msg)"
+                      @action="handleP2pCardAction(msg, $event)" @details="showTransferCenter = true" />
                     <div v-else class="folder-bubble">
                       <div class="file-bubble folder-bubble-card legacy-attachment-disabled">
                         <span class="file-bubble-main">
@@ -1188,7 +1159,8 @@ import { useP2pTransferStore } from '../stores/p2pTransfers'
 import SettingsDialog from '../components/SettingsDialog.vue'
 import ProfileDialog from '../components/ProfileDialog.vue'
 import AttachmentDraftTray from '../components/AttachmentDraftTray.vue'
-import TransferCenter, { transferActions, primaryTransferAction, transferStatusLabel, transferProgressText, type TransferCenterItem, type TransferAction } from '../components/TransferCenter.vue'
+import TransferCenter, { type TransferCenterItem, type TransferAction } from '../components/TransferCenter.vue'
+import FileMessageCard from '../components/FileMessageCard.vue'
 import ConversationAvatar from '../components/ConversationAvatar.vue'
 import CreateGroupDialog from '../components/CreateGroupDialog.vue'
 import DesktopWindowControls from '../components/DesktopWindowControls.vue'
@@ -1429,7 +1401,7 @@ const {
   toggleSelected, cancelSelection, requestForward, confirmForward, deleteMessages, favoriteMessages, canShare,
 } = useChatContextMenus({
   input: messageInputRef, reply: startReply, recall: recallCurrentMessage, retry: retryMessage,
-  viewImage: viewMenuImage, download: handleP2pPrimary, profile: openUserProfile, chat: startSingleChat,
+  viewImage: viewMenuImage, download: (msg) => handleP2pCardAction(msg, getP2pBubbleItem(msg).status === 'completed' ? 'open' : 'resume'), profile: openUserProfile, chat: startSingleChat,
   mention: mentionFromMenu, role: toggleMemberRole, remove: removeGroupMember, transfer: transferGroupOwner,
   forward: forwardFromMenu, feedback: showMenuFeedback,
 })
@@ -2876,8 +2848,9 @@ function getP2pInfo(content: string): P2pAttachmentContent | null {
 
 // 消息加载/更新后同步服务端持久化的分享状态，让接收方重启后也能看到“已取消/已撤回”
 watch(
-  () => chatStore.currentMessages.map((msg) => getP2pInfo(msg.content)?.transferId || '').join(','),
+  () => chatStore.currentMessages.map((msg) => `${msg.messageId}:${msg.transferStatus || msg.status}:${msg.content}`).join(','),
   () => {
+    p2pTransferStore.restoreMessageTransfers(chatStore.currentMessages, String(authStore.currentUser?.userId || ''))
     const transferIds = chatStore.currentMessages
       .map((msg) => getP2pInfo(msg.content)?.transferId)
       .filter((id): id is string => !!id)
@@ -2894,65 +2867,30 @@ function getP2pState(msg: Message) {
 function getP2pBubbleItem(msg: Message): TransferCenterItem {
   const info = getP2pInfo(msg.content)
   const state = getP2pState(msg)
-  return state || { transferId: info?.transferId || '', direction: msg.senderId === String(authStore.currentUser?.userId || '') ? 'send' : 'receive', status: 'waiting', name: info?.name, kind: info?.kind, totalBytes: info?.totalSize, fileCount: info?.fileCount }
+  return { name: info?.name, kind: info?.kind, totalBytes: info?.totalSize, fileCount: info?.fileCount, directoryCount: info?.directoryCount,
+    transferId: info?.transferId || '', status: msg.transferStatus || 'waiting', ...state,
+    direction: msg.senderId === String(authStore.currentUser?.userId || '') ? 'send' : 'receive' }
 }
 
-function getP2pActionLabel(msg: Message) {
+function isP2pCardDisabled(msg: Message) {
   const item = getP2pBubbleItem(msg)
-  if (!p2pTransferStore.desktopSupported) return '仅桌面端可接收'
-  if (item.direction === 'send' && !getP2pState(msg)) return '本机无源文件，请重新发送'
-  return primaryTransferAction(item)?.label || transferStatusLabel(item)
+  return !p2pTransferStore.desktopSupported || (item.direction === 'send' && !getP2pState(msg))
 }
 
-function isP2pPrimaryDisabled(msg: Message) {
+function isP2pCardBusy(msg: Message) {
   const item = getP2pBubbleItem(msg)
-  if (item.direction === 'send' && !getP2pState(msg)) return true
-  return !p2pTransferStore.desktopSupported || !primaryTransferAction(item)
+  return transferBusyIds.value.includes(item.taskId || item.transferId)
 }
 
-function canStopSharingP2p(msg: Message) {
-  const item = getP2pBubbleItem(msg)
-  return !!getP2pState(msg) && item.direction === 'send' && !['STOPPED', 'RECALLED'].includes(item.shareState || '') && !['cancelled', 'stopped', 'recalled'].includes(item.status)
-}
-
-function canCancelP2p(msg: Message) {
-  const state = getP2pState(msg)
-  return !!state && transferActions(state).some((action) => action.value === 'cancel')
-}
-
-function canRevealP2p(msg: Message) {
-  const mine = msg.senderId === String(authStore.currentUser?.userId || '')
-  return !mine && getP2pState(msg)?.status === 'completed'
-}
-
-async function handleP2pPrimary(msg: Message) {
+async function handleP2pCardAction(msg: Message, action: TransferAction) {
   const info = getP2pInfo(msg.content)
-  if (!info) return
-  const state = getP2pState(msg)
-  try {
-    if (state) {
-      const action = primaryTransferAction(state)
-      if (action) await handleTransferAction(action.value, state)
-      return
-    }
-    await p2pTransferStore.receiveAttachment(info, { messageId: msg.messageId, conversationId: msg.conversationId })
-  } catch (error) { console.warn('P2P 文件操作失败', error) }
-}
-
-async function cancelP2pMessage(msg: Message) {
-  const info = getP2pInfo(msg.content)
-  if (!info) return
-  await p2pTransferStore.cancelTransfer(info.transferId).catch((error) => {
-    alert(error instanceof Error ? error.message : '取消 P2P 传输失败')
-  })
-}
-
-async function revealP2pMessage(msg: Message) {
-  const info = getP2pInfo(msg.content)
-  if (!info) return
-  await p2pTransferStore.revealCompleted(info.transferId).catch((error) => {
-    alert(error instanceof Error ? error.message : '无法打开文件所在位置')
-  })
+  if (!info || isP2pCardDisabled(msg) || isP2pCardBusy(msg)) return
+  if (action === 'resume' && !getP2pState(msg)) {
+    transferBusyIds.value.push(info.transferId)
+    try { await p2pTransferStore.receiveAttachment(info, { messageId: msg.messageId, conversationId: msg.conversationId }) }
+    catch (error) { alert(error instanceof Error ? error.message : '文件接收失败') }
+    finally { transferBusyIds.value = transferBusyIds.value.filter((id) => id !== info.transferId) }
+  } else await handleTransferAction(action, getP2pBubbleItem(msg))
 }
 
 // 清理所有已认证图片的 Blob URL，切换会话时调用
@@ -3716,14 +3654,6 @@ async function startSingleChat(user: any) {
 // Utility
 function generateId(): string {
   return Date.now().toString(36) + Math.random().toString(36).substring(2, 10)
-}
-
-function formatFileSize(size: number): string {
-  if (!size) return ''
-  if (size < 1024) return `${size}B`
-  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)}KB`
-  if (size < 1024 * 1024 * 1024) return `${(size / (1024 * 1024)).toFixed(1)}MB`
-  return `${(size / (1024 * 1024 * 1024)).toFixed(1)}GB`
 }
 
 let lastSentUnreadBadge = -1
@@ -4750,42 +4680,6 @@ watch(
 .file-bubble-action {
   color: var(--accent);
   white-space: nowrap;
-}
-
-.p2p-file-bubble {
-  cursor: default;
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.p2p-file-actions {
-  align-items: center;
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.p2p-action,
-.p2p-cancel {
-  background: transparent;
-  border: 0;
-  cursor: pointer;
-  font: inherit;
-  padding: 3px 0;
-  white-space: nowrap;
-}
-
-.p2p-action {
-  color: var(--accent);
-}
-
-.p2p-cancel {
-  color: var(--text-tertiary);
-}
-
-.p2p-action:disabled,
-.p2p-cancel:disabled {
-  cursor: default;
-  opacity: 0.6;
 }
 
 .message-time {
