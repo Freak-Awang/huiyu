@@ -71,6 +71,9 @@ export function useMessageScroll(
     const revision = layoutRevision
     void nextTick(() => {
       if (!isCurrent() || revision !== layoutRevision) return
+      // A newly selected conversation must be positioned before its first paint.
+      // Keep the frame pass for subsequent media/layout and compositor updates.
+      if (initializing) applyLayout()
       frame = requestAnimationFrame(() => {
         frame = undefined
         scheduled = false
@@ -104,11 +107,15 @@ export function useMessageScroll(
     }
     const top = el.scrollTop
     if (Math.abs(top - lastScrollTop) <= 1) return
-    following = top >= lastScrollTop && el.scrollHeight - top - el.clientHeight <= 100
+    const bottomGap = el.scrollHeight - top - el.clientHeight
+    // A canceled smooth search scroll can report a final small upward delta.
+    // Explicit upward input already stops following through the input listeners.
+    following = (following || top >= lastScrollTop) && bottomGap <= 100
     lastScrollTop = top
     anchor = following ? null : captureAnchor()
     // A user's upward scroll also cancels a correction already queued for this frame.
     if (!following) cancelLayout()
+    else if (bottomGap > 1) contentChanged()
   }
 
   async function preserveHistory(load: () => Promise<void>) {

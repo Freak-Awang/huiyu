@@ -1161,6 +1161,7 @@ import ProfileDialog from '../components/ProfileDialog.vue'
 import AttachmentDraftTray from '../components/AttachmentDraftTray.vue'
 import TransferCenter, { type TransferCenterItem, type TransferAction } from '../components/TransferCenter.vue'
 import FileMessageCard from '../components/FileMessageCard.vue'
+import { useImageUrlCache } from '../utils/useImageUrlCache'
 import ConversationAvatar from '../components/ConversationAvatar.vue'
 import CreateGroupDialog from '../components/CreateGroupDialog.vue'
 import DesktopWindowControls from '../components/DesktopWindowControls.vue'
@@ -1488,9 +1489,7 @@ const typing = useConversationTyping(
 watch(messageText, text => { if (!text.trim()) typing.stop() }, { flush: 'sync' })
 const messageSender = createMessageSender(chatStore.updateMessageStatus, chatStore.setMessageStatus)
 const previewImage = ref('')
-const authenticatedImageUrls = ref<Record<string, string>>({})
-const imageLoadsInProgress = new Set<string>()
-let imageLoadGeneration = 0
+const imageUrlCache = useImageUrlCache(async id => (await downloadFileBlob(id)).data)
 const authenticatedAvatarUrls = ref<Record<string, string>>({})
 const avatarLoadPromises = new Map<string, Promise<string>>()
 let avatarLoadGeneration = 0
@@ -2778,8 +2777,8 @@ function insertEmoji(emoji: BuiltinEmoji) {
 }
 
 // 获取图片 URL：通过认证下载后返回 Blob URL，支持缓存和加载中状态
-function getImageUrl(content: string): string {
-  if (!content) return ''
+function imageSource(content: string): { fileId: string; fallback: string } {
+  if (!content) return { fileId: '', fallback: '' }
   let fallback = content
   let fileId = ''
   try {
@@ -2794,21 +2793,17 @@ function getImageUrl(content: string): string {
   if (!fileId) {
     fileId = extractFileDownloadId(fallback)
   }
-  if (!fileId) return fallback
-  if (!authenticatedImageUrls.value[fileId] && !imageLoadsInProgress.has(fileId)) {
-    imageLoadsInProgress.add(fileId)
-    const generation = imageLoadGeneration
-    void downloadFileBlob(fileId)
-      .then((response) => {
-        if (generation === imageLoadGeneration) {
-          authenticatedImageUrls.value[fileId] = URL.createObjectURL(response.data)
-        }
-      })
-      .catch(() => undefined)
-      .finally(() => imageLoadsInProgress.delete(fileId))
-  }
-  return authenticatedImageUrls.value[fileId] || ''
+  return { fileId, fallback }
 }
+
+function getImageUrl(content: string): string {
+  const { fileId, fallback } = imageSource(content)
+  return fileId ? imageUrlCache.get(fileId) : fallback
+}
+
+watch(() => chatStore.currentMessages.filter(msg => msg.messageType === 'IMAGE').map(msg => imageSource(msg.content).fileId).filter(Boolean),
+  ids => imageUrlCache.retain(ids), { immediate: true })
+watch(() => authStore.currentUser?.userId, () => imageUrlCache.clear(), { flush: 'sync' })
 
 // 群头像属于受保护的会话文件，普通 <img> 请求不会携带 Bearer Token。
 // 先通过 Axios 认证下载，再使用 Blob URL 展示，并按文件 ID 复用结果。
@@ -2893,12 +2888,9 @@ async function handleP2pCardAction(msg: Message, action: TransferAction) {
   } else await handleTransferAction(action, getP2pBubbleItem(msg))
 }
 
-// 清理所有已认证图片的 Blob URL，切换会话时调用
+// 图片在会话间复用；退出账号或卸载页面时释放，防止跨账号复用。
 function clearAuthenticatedImages() {
-  imageLoadGeneration += 1
-  Object.values(authenticatedImageUrls.value).forEach((url) => URL.revokeObjectURL(url))
-  authenticatedImageUrls.value = {}
-  imageLoadsInProgress.clear()
+  imageUrlCache.clear()
 }
 
 function clearAuthenticatedAvatars() {
@@ -3798,7 +3790,7 @@ onUnmounted(() => {
   unbindPresence?.()
 })
 
-// 监听会话切换：重置相关状态、清理图片缓存、关闭面板
+// 监听会话切换：重置相关状态、关闭面板；图片缓存由容量和账号生命周期管理。
 watch(
   () => chatStore.currentConversation?.conversationId,
   (conversationId) => {
@@ -3819,7 +3811,6 @@ watch(
     clearGroupAvatarSelection()
     attachmentDragDepth.reset()
     isAttachmentDragActive.value = false
-    clearAuthenticatedImages()
     closeMentionPicker()
     closeEmojiPanel()
     resetChatSearch()
@@ -4480,6 +4471,7 @@ watch(
 .message-area {
   flex: 1;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   overflow-anchor: none;
   padding: 26px 28px;
 }

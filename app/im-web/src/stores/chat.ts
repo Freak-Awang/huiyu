@@ -175,10 +175,18 @@ export const useChatStore = defineStore('chat', () => {
       }
       const existingRaw = messages.value.get(convId)
       const existing = Array.isArray(existingRaw) ? existingRaw : []
-      if (beforeId) {
-        messages.value.set(convId, [...localMessages, ...existing])
-      } else {
-        messages.value.set(convId, localMessages)
+      // Disk may lag live messages/ACKs, or contain only the most recent page.
+      // Keep rendered rows and their identities while filling gaps from disk.
+      const ids = new Set(existing.flatMap(message => [message.messageId, message.clientMsgId].filter(Boolean)))
+      const missing = localMessages.filter(message => {
+        if ((message.messageId && ids.has(message.messageId)) || (message.clientMsgId && ids.has(message.clientMsgId))) return false
+        if (message.messageId) ids.add(message.messageId)
+        if (message.clientMsgId) ids.add(message.clientMsgId)
+        return true
+      })
+      if (missing.length || !messages.value.has(convId)) {
+        messages.value.set(convId, [...existing, ...missing].sort((a, b) => messageSortValue(a) - messageSortValue(b)
+          || (a.messageId || a.clientMsgId || '').localeCompare(b.messageId || b.clientMsgId || '')))
       }
       try {
         const res = await getMessages(convId, beforeId)
@@ -193,13 +201,8 @@ export const useChatStore = defineStore('chat', () => {
     const res = await getMessages(convId, beforeId)
     if (epoch !== generation) return
     const msgs = [...res.data.records].reverse()
-    const existingRaw = messages.value.get(convId)
-    const existing = Array.isArray(existingRaw) ? existingRaw : []
-    if (beforeId) {
-      messages.value.set(convId, [...msgs, ...existing])
-    } else {
-      messages.value.set(convId, msgs)
-    }
+    mergeServerMessages(convId, msgs)
+    if (!messages.value.has(convId)) messages.value.set(convId, [])
   }
 
   function messageSortValue(message: Message): number {

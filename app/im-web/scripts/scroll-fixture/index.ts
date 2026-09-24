@@ -121,10 +121,13 @@ function check(condition: unknown, label: string) {
   }
   results.push(label)
 }
-async function select(id: string) {
+function clickConversation(id: string) {
   // Dispatch the actual Chat.vue click handler, including its asynchronous history request.
   const index = chat.conversations.findIndex(item => item.conversationId === id)
   document.querySelectorAll<HTMLElement>('.conv-item')[index]!.click()
+}
+async function select(id: string) {
+  clickConversation(id)
   await until(() => chat.currentConversation?.conversationId === id && chat.currentMessages.length >= 50 && bottom(), `select ${id}`)
 }
 async function readHistory(top = 300) {
@@ -199,6 +202,28 @@ async function run() {
   await until(() => !!secondImage.element()?.naturalHeight, 'second image decode')
   check(Math.abs(area().scrollTop - beforeImage) <= 2 && !bottom(), 'Delayed image decoding never pulls a reader away from history')
 
+  const cachedImageUrl = secondImage.element().src
+  const imageRequests = apiCalls.filter(url => url === '/api/files/download/second-image').length
+  const cachedCount = chat.currentMessages.length
+  await select('group')
+  await readHistory(150)
+  const diskRead = window.imDesktop!.listMessages
+  window.imDesktop!.listMessages = async (...args) => args[1] === 'one' ? [] : diskRead(...args)
+  const revalidation = deferred(); messageGates.set('one', revalidation)
+  // Register before the switch so this observes the very first paint opportunity,
+  // not just the settled viewport after several frames.
+  const firstPaint = new Promise<{ bottom: boolean; count: number; image: string }>(resolve => requestAnimationFrame(() => {
+    resolve({ bottom: bottom(), count: document.querySelectorAll('.message-item').length, image: secondImage.element()?.src || '' })
+  }))
+  clickConversation('one')
+  const painted = await firstPaint
+  check(painted.bottom && painted.count >= cachedCount, 'Cached conversation is positioned at the bottom before its first paint without a blank disk-cache replacement')
+  check(painted.image === cachedImageUrl, 'Switching conversations preserves the loaded image URL in the first painted frame')
+  await frames()
+  check(apiCalls.filter(url => url === '/api/files/download/second-image').length === imageRequests, 'Switching back does not download authenticated images again')
+  revalidation.resolve(); messageGates.delete('one'); window.imDesktop!.listMessages = diskRead
+  await frames()
+
   await select('one')
   const fileId = String(++sequence)
   chat.addMessage({ ...message('one', Number(fileId)), messageType: 'FILE', content: JSON.stringify({
@@ -220,10 +245,11 @@ async function run() {
   await select('one')
   // Hold the server page so the local prepend and server merge are separate render passes.
   const historyGate = deferred(); messageGates.set('one', historyGate)
+  const beforeHistoryCount = chat.currentMessages.length
   await readHistory(1)
   const anchor = visibleAnchor(); const offset = anchor.offset()
   area().scrollTop = 0; area().dispatchEvent(new Event('scroll'))
-  await until(() => chat.currentMessages.length > 50, 'local history prepend')
+  await until(() => chat.currentMessages.length > beforeHistoryCount, 'local history prepend')
   historyGate.resolve(); messageGates.delete('one')
   await frames()
   check(anchor.row.isConnected && Math.abs(anchor.offset() - (offset + 1)) <= 2 && !bottom(), 'Older local/server pages preserve the same visible message anchor')

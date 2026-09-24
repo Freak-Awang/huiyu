@@ -148,6 +148,54 @@ describe('ChatStore delivery and read recovery', () => {
   afterEach(() => vi.restoreAllMocks())
   const page = (messages: Message[]) => ({ data: messages }) as Awaited<ReturnType<typeof getPendingMessages>>
 
+  it.each([
+    { localPage: [] as Message[] },
+    { localPage: [message('old', '2026-07-30T09:00:00Z')] },
+  ])('retains memory rows while an empty or partial disk page revalidates', async ({ localPage }) => {
+    vi.mocked(canUseLocalMessageStore).mockReturnValue(true)
+    vi.mocked(listLocalMessages).mockResolvedValue(localPage)
+    let finish!: (value: Awaited<ReturnType<typeof getMessages>>) => void
+    vi.mocked(getMessages).mockReturnValue(new Promise(resolve => { finish = resolve }))
+    const store = useChatStore()
+    store.conversations.push(conversation())
+    const existing = [message('old', '2026-07-30T09:00:00Z'), { ...message('live', '2026-07-30T10:00:00Z'), status: 'SENT' }]
+    store.messages.set('conversation-1', existing)
+    const rows = store.messages.get('conversation-1')!
+    const selecting = store.selectConversation('conversation-1')
+    await vi.waitFor(() => expect(getMessages).toHaveBeenCalled())
+    expect(store.messages.get('conversation-1')).toBe(rows)
+    expect(store.currentMessages.map(msg => msg.messageId)).toEqual(['old', 'live'])
+    finish({ data: { records: [] } } as never)
+    await selecting
+    expect(store.messages.get('conversation-1')).toBe(rows)
+  })
+
+  it('fills older disk gaps without duplicating rows or reverting an in-memory ACK', async () => {
+    vi.mocked(canUseLocalMessageStore).mockReturnValue(true)
+    vi.mocked(listLocalMessages).mockResolvedValue([
+      message('older', '2026-07-30T09:00:00Z'),
+      { ...message('', '2026-07-30T10:00:00Z'), clientMsgId: 'send', status: 'SENDING' },
+    ])
+    vi.mocked(getMessages).mockRejectedValue(new Error('offline'))
+    const store = useChatStore()
+    store.messages.set('conversation-1', [{ ...message('confirmed', '2026-07-30T10:00:00Z'), clientMsgId: 'send', status: 'SENT' }])
+    const confirmed = store.messages.get('conversation-1')![0]
+    await store.fetchMessages('conversation-1')
+    await store.fetchMessages('conversation-1', 'confirmed')
+    expect(store.messages.get('conversation-1')?.map(msg => msg.messageId)).toEqual(['older', 'confirmed'])
+    expect(store.messages.get('conversation-1')?.[1]).toBe(confirmed)
+    expect(confirmed.status).toBe('SENT')
+  })
+
+  it('preserves live rows when a web history page arrives late', async () => {
+    const store = useChatStore()
+    const live = message('live', '2026-07-30T10:00:00Z')
+    store.messages.set('conversation-1', [live])
+    vi.mocked(getMessages).mockResolvedValue({ data: { records: [message('older', '2026-07-30T09:00:00Z')] } } as never)
+    await store.fetchMessages('conversation-1')
+    expect(store.messages.get('conversation-1')?.map(msg => msg.messageId)).toEqual(['older', 'live'])
+  })
+
   it('drains more than one page across conversations, persists before ACK, and keeps the newest preview', async () => {
     const store = useChatStore()
     const conv = conversation()
