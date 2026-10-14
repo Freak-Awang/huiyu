@@ -182,7 +182,7 @@ public class MessageServiceImpl implements MessageService {
             throw new BusinessException(403, "Not a member of this conversation");
         }
         validateSupportedMessageType(request);
-        validateMediaMessage(request, allowP2p);
+        validateMediaMessage(senderId, request, allowP2p);
         validateAllMentionPermission(request, member);
 
         if (StringUtils.hasText(request.getClientMsgId())) {
@@ -192,6 +192,7 @@ public class MessageServiceImpl implements MessageService {
                     .eq(ImMessage::getClientMsgId, request.getClientMsgId());
             ImMessage existing = messageMapper.selectOne(dupWrapper);
             if (existing != null) {
+                assertRetryContext(existing, request);
                 return existing;
             }
         }
@@ -215,6 +216,7 @@ public class MessageServiceImpl implements MessageService {
                                 .eq(ImMessage::getSenderId, senderId)
                                 .eq(ImMessage::getClientMsgId, request.getClientMsgId()));
                 if (existing != null) {
+                    assertRetryContext(existing, request);
                     return existing;
                 }
             }
@@ -234,6 +236,13 @@ public class MessageServiceImpl implements MessageService {
         conversationMemberMapper.updateById(member);
 
         return message;
+    }
+
+    private void assertRetryContext(ImMessage existing, SendMessageRequest request) {
+        if (!Objects.equals(existing.getConversationId(), request.getConversationId())
+                || !Objects.equals(existing.getMessageType(), request.getMessageType())) {
+            throw new BusinessException(409, "clientMsgId already belongs to another message");
+        }
     }
 
     @Override
@@ -692,7 +701,7 @@ public class MessageServiceImpl implements MessageService {
         }
     }
 
-    private void validateMediaMessage(SendMessageRequest request, boolean allowP2p) {
+    private void validateMediaMessage(Long senderId, SendMessageRequest request, boolean allowP2p) {
         boolean isFile = MESSAGE_TYPE_FILE.equalsIgnoreCase(request.getMessageType());
         boolean isFolder = MESSAGE_TYPE_FOLDER.equalsIgnoreCase(request.getMessageType());
         boolean isImage = MESSAGE_TYPE_IMAGE.equalsIgnoreCase(request.getMessageType());
@@ -700,6 +709,7 @@ public class MessageServiceImpl implements MessageService {
             return;
         }
         if ((isFile || isFolder) && !allowP2p) {
+            if (isFile && validateServerFile(senderId, request)) return;
             throw new BusinessException(403, "FILE and FOLDER messages must be created through the P2P offer channel");
         }
         String invalidContentMessage = isFile
@@ -736,6 +746,42 @@ public class MessageServiceImpl implements MessageService {
             throw e;
         } catch (Exception e) {
             throw new BusinessException(400, invalidContentMessage);
+        }
+    }
+
+    private boolean validateServerFile(Long senderId, SendMessageRequest request) {
+        try {
+            JsonNode root = objectMapper.readTree(request.getContent());
+            if (!"server".equals(root.path("transferMode").asText())) return false;
+            fileMetadataService.assertGroupMember(senderId, request.getConversationId());
+            ImFile file = fileMetadataService.getById(Long.parseLong(root.path("fileId").asText()));
+            if (file == null || !FileMetadataService.STATUS_AVAILABLE.equals(file.getStatus())
+                    || file.getExpiresAt() != null && file.getExpiresAt().isBefore(LocalDateTime.now())) {
+                throw new BusinessException(404, "File not found or expired");
+            }
+            if (!Objects.equals(file.getConversationId(), request.getConversationId())
+                    || !Objects.equals(file.getUploaderId(), senderId)) {
+                throw new BusinessException(403, "File does not belong to this sender and conversation");
+            }
+            if (ImageTypeDetector.isSafeInlineType(file.getContentType())) {
+                throw new BusinessException(415, "FILE messages must reference an attachment upload");
+            }
+            // The saved file record is authoritative, including URL, size and hash.
+            ObjectNode content = objectMapper.createObjectNode();
+            content.put("transferMode", "server");
+            content.put("fileId", file.getId().toString());
+            content.put("name", file.getOriginalName());
+            content.put("fileName", file.getOriginalName());
+            content.put("fileSize", file.getFileSize());
+            content.put("contentType", file.getContentType());
+            content.put("sha256", file.getSha256());
+            content.put("url", "/api/files/download/" + file.getId());
+            request.setContent(content.toString());
+            return true;
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BusinessException(400, "Invalid server file message content");
         }
     }
 

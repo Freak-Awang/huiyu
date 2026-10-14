@@ -8,6 +8,7 @@ import com.im.common.entity.SysUser;
 import com.im.common.exception.BusinessException;
 import com.im.server.mapper.ConversationMemberMapper;
 import com.im.server.mapper.FileMapper;
+import com.im.server.mapper.ConversationMapper;
 import com.im.server.mapper.UserMapper;
 import org.springframework.stereotype.Service;
 
@@ -25,14 +26,16 @@ public class FileMetadataService {
     private final FileMapper fileMapper;
     private final ConversationMemberMapper conversationMemberMapper;
     private final UserMapper userMapper;
+    private final ConversationMapper conversationMapper;
 
     public FileMetadataService(
             FileMapper fileMapper,
             ConversationMemberMapper conversationMemberMapper,
-            UserMapper userMapper) {
+            UserMapper userMapper, ConversationMapper conversationMapper) {
         this.fileMapper = fileMapper;
         this.conversationMemberMapper = conversationMemberMapper;
         this.userMapper = userMapper;
+        this.conversationMapper = conversationMapper;
     }
 
     /**
@@ -128,6 +131,16 @@ public class FileMetadataService {
         if (member == null) {
             throw new BusinessException(403, "Not a member of this conversation");
         }
+    }
+
+    /** 群解散会删除会话和成员；不能只凭上传者身份访问历史群文件。 */
+    public void assertGroupMember(Long userId, Long conversationId) {
+        var conversation = conversationId == null ? null : conversationMapper.selectById(conversationId);
+        if (conversation == null || !Integer.valueOf(2).equals(conversation.getType())) {
+            throw new BusinessException(403, "Group is not available");
+        }
+        if (userId == null) throw new BusinessException(403, "Not a member of this conversation");
+        assertConversationMember(userId, conversationId);
     }
 
     /**

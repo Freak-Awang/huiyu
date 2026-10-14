@@ -1,6 +1,5 @@
 /**
- * 服务器媒体 API。普通 FILE/FOLDER 附件只通过 P2P 传输；这里仅保留
- * 聊天图片和头像所需的上传与读取能力。
+ * 服务器文件 API。群 FILE 与图片共用存储；单聊 FILE/FOLDER 保持 P2P。
  */
 import http from './index'
 import { toServerUrl } from '../config/runtime'
@@ -92,12 +91,30 @@ export function uploadAvatar(file: File) {
     .then((res) => ({ ...res, data: normalizeFileVO(res.data) }))
 }
 
+export function getFilePolicy() {
+  return http.get<{ maxUploadSize: number }>('/api/files/policy')
+}
+
+export function uploadConversationFile(file: File, conversationId: string,
+  onProgress?: (progress: number) => void, signal?: AbortSignal) {
+  const form = new FormData()
+  form.append('file', file)
+  form.append('conversationId', conversationId)
+  return http.post('/api/files/upload', form, {
+    timeout: 10 * 60 * 1000, signal,
+    onUploadProgress: event => onProgress?.(event.total ? event.loaded / event.total : 0),
+  }).then(res => ({ ...res, data: normalizeFileVO(res.data) }))
+}
+
 /** 获取图片或头像资源 URL。 */
 export function getFileUrl(fileId: string) {
   return mediaUrl(`/api/files/download/${fileId}`)
 }
 
 /** 读取需要认证的图片或头像。 */
-export function downloadFileBlob(fileId: string) {
-  return http.get<Blob>(`/api/files/download/${fileId}`, { responseType: 'blob' })
+export function downloadFileBlob(fileId: string, onProgress?: (loaded: number) => void, signal?: AbortSignal) {
+  return http.get<Blob>(`/api/files/download/${fileId}`, {
+    responseType: 'blob', timeout: 10 * 60 * 1000, signal,
+    onDownloadProgress: event => onProgress?.(event.loaded),
+  })
 }

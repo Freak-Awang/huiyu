@@ -6,6 +6,7 @@ import com.im.common.entity.SysUser;
 import com.im.common.exception.BusinessException;
 import com.im.server.mapper.ConversationMemberMapper;
 import com.im.server.mapper.UserMapper;
+import com.im.server.mapper.MessageMapper;
 import com.im.server.service.storage.FileStorageClient;
 import com.im.server.service.storage.FileStorageRouter;
 import com.im.server.service.storage.StoredObject;
@@ -37,6 +38,9 @@ class FileDownloadServiceTest {
 
     @Mock
     private UserMapper userMapper;
+
+    @Mock
+    private MessageMapper messageMapper;
 
     @Mock
     private FileStorageClient storageClient;
@@ -118,16 +122,41 @@ class FileDownloadServiceTest {
      * 验证历史服务器普通附件即使仍有元数据也不能再通过媒体服务读取。
      */
     @Test
-    void rejectsLegacyServerBackedAttachment() {
+    void rejectsUnpublishedServerBackedAttachment() {
         ImFile legacyFile = availableFile(6L);
         legacyFile.setContentType("application/pdf");
         when(metadataService.getById(6L)).thenReturn(legacyFile);
 
         assertThatThrownBy(() -> fileDownloadService.getDownloadableFile(10L, 6L))
                 .isInstanceOf(BusinessException.class)
-                .hasMessage("Server-backed file attachments are no longer available")
+                .hasMessage("No permission to download this file")
                 .extracting("code")
-                .isEqualTo(410);
+                .isEqualTo(403);
+    }
+
+    @Test
+    void groupMemberDownloadsPublishedAttachmentWithoutChangingOtherMembersState() {
+        ImFile file = availableFile(6L);
+        file.setContentType("application/octet-stream");
+        file.setConversationId(20L);
+        when(metadataService.getById(6L)).thenReturn(file);
+        when(messageMapper.selectCount(any())).thenReturn(1L);
+        assertThat(fileDownloadService.getDownloadableFile(11L, 6L)).isSameAs(file);
+        verify(metadataService).assertGroupMember(11L, 20L);
+        org.mockito.Mockito.verifyNoInteractions(conversationMemberMapper, userMapper);
+        org.mockito.Mockito.verify(messageMapper, org.mockito.Mockito.never()).updateById(any(com.im.common.entity.ImMessage.class));
+    }
+
+    @Test
+    void removedUploaderCannotBypassGroupAuthorization() {
+        ImFile file = availableFile(6L);
+        file.setContentType("application/octet-stream");
+        file.setConversationId(20L);
+        when(metadataService.getById(6L)).thenReturn(file);
+        org.mockito.Mockito.doThrow(new BusinessException(403, "Not a member"))
+                .when(metadataService).assertGroupMember(10L, 20L);
+        assertThatThrownBy(() -> fileDownloadService.getDownloadableFile(10L, 6L)).isInstanceOf(BusinessException.class).extracting("code").isEqualTo(403);
+        org.mockito.Mockito.verifyNoInteractions(messageMapper, storageRouter, userMapper);
     }
 
     /**

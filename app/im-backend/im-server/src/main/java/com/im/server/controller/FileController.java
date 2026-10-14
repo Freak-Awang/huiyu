@@ -32,8 +32,7 @@ import java.nio.charset.StandardCharsets;
 /**
  * 文件控制器。
  * <p>
- * 仅提供聊天图片、头像等媒体资源的上传和读取。
- * 普通 FILE/FOLDER 附件只允许通过 P2P DataChannel 传输。
+ * 图片、头像和群文件复用同一存储；单聊附件仍通过 P2P 传输。
  * </p>
  */
 @RestController
@@ -74,6 +73,17 @@ public class FileController {
         return Result.success(toFileVO(result));
     }
 
+    @GetMapping("/policy")
+    public Result<java.util.Map<String, Long>> policy() {
+        return Result.success(java.util.Map.of("maxUploadSize", fileUploadService.getUploadMaxSize()));
+    }
+
+    @PostMapping("/upload")
+    public Result<FileVO> uploadFile(@RequestParam("file") MultipartFile file,
+                                    @RequestParam("conversationId") Long conversationId) {
+        return Result.success(toFileVO(fileUploadService.uploadConversationFile(file, getCurrentUserId(), conversationId)));
+    }
+
     /**
      * 上传用户头像。
      *
@@ -103,9 +113,6 @@ public class FileController {
             @RequestHeader(value = "Range", required = false) String rangeHeader) {
         try {
             ImFile imFile = fileDownloadService.getDownloadableFile(getOptionalCurrentUserId(), fileId);
-            if (!ImageTypeDetector.isSafeInlineType(imFile.getContentType())) {
-                throw new BusinessException(410, "Server-backed file attachments are no longer available");
-            }
             Range range = parseRange(rangeHeader, imFile.getFileSize());
             StoredObject object = fileDownloadService.openFile(imFile, range.start, range.length);
             fileDownloadService.incrementDownloadCount(fileId);
@@ -115,6 +122,7 @@ public class FileController {
             headers.set(HttpHeaders.ACCEPT_RANGES, "bytes");
             headers.set("X-Content-Type-Options", "nosniff");
             headers.set("Content-Security-Policy", "sandbox; default-src 'none'");
+            headers.setCacheControl("private, no-store");
             headers.setContentLength(range.length);
             if (range.partial) {
                 headers.set(HttpHeaders.CONTENT_RANGE,
@@ -175,6 +183,7 @@ public class FileController {
     }
 
     private Range parseRangeValue(String rangeHeader, long totalSize) {
+        if (totalSize == 0 && rangeHeader == null) return new Range(0, -1, 0, false);
         if (totalSize <= 0) {
             throw new InvalidRangeException();
         }

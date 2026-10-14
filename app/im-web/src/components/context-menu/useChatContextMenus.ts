@@ -6,6 +6,8 @@ import { useChatStore } from '../../stores/chat'
 import { useMessagePolicyStore } from '../../stores/messagePolicy'
 import { useMessageLibraryStore, messageIdentity } from '../../stores/messageLibrary'
 import { useP2pTransferStore } from '../../stores/p2pTransfers'
+import { useServerFileStore } from '../../stores/serverFiles'
+import { parseServerFileContent } from '../../utils/fileTransfer'
 import type { UserProfileSnapshot } from '../../stores/userProfiles'
 import { buildMessageContextMenu, buildConversationContextMenu, buildMemberContextMenu, buildFriendContextMenu, buildInputContextMenu, safeHttpUrl, type MessageCommand, type MenuAction, type InputCommand } from './builders'
 import { openContextMenu, closeContextMenu, selectedMessageText } from './useContextMenu'
@@ -36,6 +38,7 @@ export function useChatContextMenus(actions: ChatMenuActions) {
   const policy = useMessagePolicyStore()
   const library = useMessageLibraryStore()
   const transfers = useP2pTransferStore()
+  const serverFiles = useServerFileStore()
   const selecting = ref(false)
   const selected = ref(new Set<string>())
   const forwardMessages = ref<Message[]>([])
@@ -131,6 +134,15 @@ export function useChatContextMenus(actions: ChatMenuActions) {
         if (message.messageType === 'FILE' && window.imDesktop?.saveP2pAs) commands.save = () => window.imDesktop!.saveP2pAs!(taskId)
       } else if (parseP2pAttachmentContent(message.content) && message.senderId !== userId() && transfers.desktopSupported
         && (!state || ['waiting', 'paused', 'failed', 'cancelled', 'unavailable'].includes(state.status))) commands.download = () => actions.download(message)
+      if (message.messageType === 'FILE' && parseServerFileContent(message.content)) {
+        const item = serverFiles.item(message, account)
+        if (item.localReady) {
+          commands.open = () => serverFiles.localAction(message, account, 'open')
+          commands.reveal = () => serverFiles.localAction(message, account, 'reveal')
+          commands.save = () => serverFiles.localAction(message, account, 'saveAs')
+        }
+        commands.download = () => serverFiles.download(message, account)
+      }
       for (const id of Object.keys(commands) as MessageCommand[]) {
         const run = commands[id]!
         commands[id] = () => { if (userId() !== account) throw new Error('账号已切换'); return run() }

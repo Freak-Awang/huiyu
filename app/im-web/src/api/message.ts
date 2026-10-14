@@ -7,7 +7,7 @@ import { parseP2pAttachmentContent, type P2pAttachmentContent } from '../utils/p
 import { toServerUrl } from '../config/runtime'
 import { emojiToPlainText } from '../features/emoji/utils/emojiMessage'
 import { normalizeChatTime } from '../utils/chatTime'
-import { fileTransferStatus, isCompletedTransferStatus, type FileTransferStatus } from '../utils/fileTransfer'
+import { fileTransferStatus, isCompletedTransferStatus, parseServerFileContent, type ServerFileContent, type FileTransferStatus } from '../utils/fileTransfer'
 
 export function getMessagePolicy() {
   return http.get<{ recallWindowMs: number; serverTime: number }>('/api/messages/policy')
@@ -217,6 +217,8 @@ export function normalizeMessage(raw: RawMessage): Message {
 }
 
 function parseFileDisplayName(content: string): string {
+  const serverFile = parseServerFileContent(content)
+  if (serverFile) return `[文件] ${serverFile.fileName}`
   try {
     const parsed = JSON.parse(content)
     if (parsed?.transferMode === 'p2p_lan' && typeof parsed.name === 'string') {
@@ -228,8 +230,8 @@ function parseFileDisplayName(content: string): string {
   return '[文件]'
 }
 
-/** FILE/FOLDER 消息仅允许使用局域网 P2P v1 摘要。 */
-export type AttachmentMessageContent = P2pAttachmentContent
+/** FILE 共用消息类型，按存储策略解释内容；FOLDER 保持 P2P。 */
+export type AttachmentMessageContent = P2pAttachmentContent | ServerFileContent
 
 function parseFolderDisplayName(content: string): string {
   try {

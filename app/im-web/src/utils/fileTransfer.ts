@@ -1,6 +1,28 @@
 /** Chat lifecycle projected from the existing transport phases, never from share availability. */
 export type FileTransferStatus = 'pending' | 'transferring' | 'paused' | 'completed' | 'failed' | 'cancelled'
 
+/** FILE 的服务端存储策略。空 fileId 仅用于本机上传前的乐观消息。 */
+export interface ServerFileContent {
+  transferMode: 'server'
+  fileId: string
+  name: string
+  fileName: string
+  fileSize: number
+  contentType: string
+  sha256?: string
+  url?: string
+}
+
+export function parseServerFileContent(content: string): ServerFileContent | null {
+  try {
+    const value = JSON.parse(content)
+    if (value?.transferMode !== 'server' || typeof value.fileId !== 'string'
+      || (value.fileId && !/^\d+$/.test(value.fileId)) || typeof value.fileName !== 'string'
+      || !value.fileName || !Number.isSafeInteger(value.fileSize) || value.fileSize < 0) return null
+    return { ...value, name: value.fileName }
+  } catch { return null }
+}
+
 export function isCompletedTransferStatus(status?: string): boolean {
   return ['completed', 'success', 'finished'].includes((status || '').toLowerCase())
 }

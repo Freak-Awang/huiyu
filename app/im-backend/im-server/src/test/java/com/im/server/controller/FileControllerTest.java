@@ -103,19 +103,41 @@ class FileControllerTest {
     }
 
     @Test
-    void legacyFileUploadEndpointIsRemoved() throws Exception {
-        mockMvc.perform(post("/api/files/upload"))
-                .andExpect(status().isNotFound());
+    void attachmentUploadRequiresMultipartAndConversation() throws Exception {
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart("/api/files/upload"))
+                .andExpect(status().isBadRequest());
     }
 
     @Test
-    void rejectsDownloadingLegacyNonImageAttachment() throws Exception {
+    void servesAuthorizedAttachmentAsDownloadWithoutCaching() throws Exception {
         ImFile file = downloadableFile();
         file.setContentType("application/pdf");
         when(downloadService.getDownloadableFile(isNull(), eq(1L))).thenReturn(file);
+        when(downloadService.openFile(file, 0, 10L)).thenReturn(new StoredObject(
+                new ByteArrayInputStream("0123456789".getBytes()), 10, "application/pdf"));
 
         mockMvc.perform(get("/api/files/download/1"))
-                .andExpect(status().isGone());
+                .andExpect(status().isOk())
+                .andExpect(header().string("Content-Disposition", "attachment; filename*=UTF-8''sample.png"))
+                .andExpect(header().string("Cache-Control", "private, no-store"));
+    }
+
+    @Test
+    void forbiddenDownloadDoesNotExposeContent() throws Exception {
+        when(downloadService.getDownloadableFile(isNull(), eq(1L)))
+                .thenThrow(new com.im.common.exception.BusinessException(403, "Not a member"));
+        mockMvc.perform(get("/api/files/download/1")).andExpect(status().isForbidden());
+        org.mockito.Mockito.verify(downloadService, org.mockito.Mockito.never()).openFile(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    void emptyAttachmentCanBeDownloaded() throws Exception {
+        ImFile file = downloadableFile();
+        file.setFileSize(0L);
+        file.setContentType("application/octet-stream");
+        when(downloadService.getDownloadableFile(isNull(), eq(1L))).thenReturn(file);
+        when(downloadService.openFile(file, 0, 0L)).thenReturn(new StoredObject(new ByteArrayInputStream(new byte[0]), 0, file.getContentType()));
+        mockMvc.perform(get("/api/files/download/1")).andExpect(status().isOk()).andExpect(header().string("Content-Length", "0"));
     }
 
     private ImFile downloadableFile() {

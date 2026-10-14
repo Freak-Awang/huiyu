@@ -13,6 +13,24 @@ const task = (patch: Partial<TransferCenterItem> = {}): TransferCenterItem => ({
 const render = (patch: Partial<TransferCenterItem>) => renderToString(createSSRApp(FileMessageCard, { item: task(patch) }))
 
 describe('chat file card lifecycle', () => {
+  it('shows a sent group file without waiting for any recipient and offers download on a new device', async () => {
+    const html = await render({ storageMode: 'server', messageStatus: 'SENT', status: 'completed', localReady: false })
+    expect(html).toContain('已发送'); expect(html).toContain('下载')
+    expect(html).not.toMatch(/等待对方|仍在分享|暂停|取消|>打开</)
+  })
+  it('keeps group upload at 100% sending until the message ACK', async () => {
+    const html = await render({ storageMode: 'server', messageStatus: 'SENDING', transferredBytes: task().totalBytes })
+    expect(html).toContain('正在发送'); expect(html).not.toMatch(/已发送|正在校验/)
+  })
+  it('uses member-local download labels, progress and retry in the same card', async () => {
+    const base = { storageMode: 'server' as const, direction: 'receive' as const, messageStatus: 'SENT' }
+    expect(await render({ ...base, status: 'waiting' })).toContain('未下载')
+    const active = await render({ ...base, status: 'receiving', downloadStatus: 'receiving' })
+    expect(active).toContain('下载中'); expect(active).toContain('<progress')
+    expect(await render({ ...base, status: 'failed', downloadStatus: 'failed' })).toContain('重新下载')
+    const completed = await render({ ...base, status: 'completed', localReady: true })
+    expect(completed).toContain('已下载'); expect(completed).toContain('另存为')
+  })
   it.each(['send', 'receive'] as const)('collapses completed %s, even with stale sharing/speed/progress metadata', async direction => {
     const html = await render({ direction, status: 'completed', transferredBytes: task().totalBytes, phase: 'sending' })
     expect(html).toContain(direction === 'send' ? '已发送' : '已接收')

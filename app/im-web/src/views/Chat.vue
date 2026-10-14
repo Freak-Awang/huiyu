@@ -456,7 +456,9 @@
                     />
                   </template>
                   <template v-else-if="msg.messageType === 'FILE'">
-                    <FileMessageCard v-if="getP2pInfo(msg.content)" :item="getP2pBubbleItem(msg)"
+                    <FileMessageCard v-if="parseServerFileContent(msg.content)" :item="serverFileStore.item(msg, String(authStore.currentUser?.userId || ''))"
+                      @action="handleServerFileAction(msg, $event)" />
+                    <FileMessageCard v-else-if="getP2pInfo(msg.content)" :item="getP2pBubbleItem(msg)"
                       :disabled="isP2pCardDisabled(msg)" :busy="isP2pCardBusy(msg)"
                       @action="handleP2pCardAction(msg, $event)" @details="showTransferCenter = true" />
                     <div
@@ -593,7 +595,7 @@
                 <label
                   class="tool-btn"
                   :class="{ disabled: isSendingMessage }"
-                  title="发送文件（双方桌面端直传）"
+                  :title="chatStore.currentConversation.type === 'GROUP' ? '发送文件' : '发送文件（双方桌面端直传）'"
                   :aria-disabled="isSendingMessage"
                   role="button"
                   :tabindex="isSendingMessage ? -1 : 0"
@@ -1156,6 +1158,8 @@ import {
   type AttachmentDraftClassification,
 } from '../stores/attachmentDrafts'
 import { useP2pTransferStore } from '../stores/p2pTransfers'
+import { useServerFileStore } from '../stores/serverFiles'
+import { parseServerFileContent } from '../utils/fileTransfer'
 import SettingsDialog from '../components/SettingsDialog.vue'
 import ProfileDialog from '../components/ProfileDialog.vue'
 import AttachmentDraftTray from '../components/AttachmentDraftTray.vue'
@@ -1256,6 +1260,8 @@ const presenceStore = usePresenceStore()
 let unbindPresence: (() => void) | undefined
 const attachmentDraftStore = useAttachmentDraftStore()
 const p2pTransferStore = useP2pTransferStore()
+const serverFileStore = useServerFileStore()
+watch(() => authStore.currentUser?.userId, () => serverFileStore.reset(), { flush: 'sync' })
 const attachmentQueue = createAttachmentQueue()
 const showTransferCenter = ref(false)
 const transferBusyIds = ref<string[]>([])
@@ -1877,10 +1883,10 @@ function getImageFilesFromClipboard(event: ClipboardEvent): File[] {
   return Array.from(clipboardData.files).filter((file) => file.type.startsWith('image/'))
 }
 
-function p2pAttachmentBlockReason(conversationId = chatStore.currentConversation?.conversationId) {
+function p2pAttachmentBlockReason(conversationId = chatStore.currentConversation?.conversationId, kind: 'file' | 'folder' = 'file') {
   const conversation = chatStore.conversations.find((item) => item.conversationId === conversationId)
   if (!conversation) return '请先选择会话'
-  if (conversation.type === 'GROUP') return '纯 P2P 第一版暂不支持群文件和文件夹'
+  if (conversation.type === 'GROUP') return kind === 'folder' ? '群聊请先将文件夹压缩为文件再发送' : ''
   if (!p2pTransferStore.desktopSupported) return 'P2P 文件传输仅支持桌面客户端'
   return ''
 }
@@ -1964,6 +1970,11 @@ async function handleAttachmentDrop(event: DragEvent) {
   if (!conversationId || !accountId) return
   const droppedNativeFiles = Array.from(event.dataTransfer?.files || [])
   const directories = droppedDirectoryNames(event.dataTransfer?.items)
+  if (chatStore.conversations.find(item => item.conversationId === conversationId)?.type === 'GROUP') {
+    if (directories.size) showMenuFeedback('群聊请先将文件夹压缩为文件再发送', true)
+    addAttachmentFiles(droppedNativeFiles.filter(file => !directories.has(file.name)), 'auto', conversationId)
+    return
+  }
   const imageFiles = droppedNativeFiles.filter((file) => !directories.has(file.name) && resolveDraftKind(file, 'auto') === 'image')
   const nativeFiles = droppedNativeFiles.filter((file) => directories.has(file.name) || resolveDraftKind(file, 'auto') !== 'image')
   if (window.imDesktop?.importP2pSources && imageFiles.length) addAttachmentFiles(imageFiles, 'image', conversationId)
@@ -1993,7 +2004,7 @@ async function handleAttachmentDrop(event: DragEvent) {
 // 添加文件夹附件草稿
 function addAttachmentFolder(folder: DroppedFolder, conversationId = chatStore.currentConversation?.conversationId) {
   if (!conversationId || !authStore.currentUser) return
-  if (p2pAttachmentBlockReason(conversationId)) return
+  if (p2pAttachmentBlockReason(conversationId, 'folder')) return
   attachmentDraftStore.addFolder(conversationId, folder)
 }
 
@@ -2845,6 +2856,7 @@ function getP2pInfo(content: string): P2pAttachmentContent | null {
 watch(
   () => chatStore.currentMessages.map((msg) => `${msg.messageId}:${msg.transferStatus || msg.status}:${msg.content}`).join(','),
   () => {
+    void serverFileStore.restore(chatStore.currentMessages, String(authStore.currentUser?.userId || ''))
     p2pTransferStore.restoreMessageTransfers(chatStore.currentMessages, String(authStore.currentUser?.userId || ''))
     const transferIds = chatStore.currentMessages
       .map((msg) => getP2pInfo(msg.content)?.transferId)
@@ -3000,7 +3012,38 @@ function sendOutgoingMessage(msg: Message) {
 // 重试发送失败的消息
 function retryMessage(msg: Message) {
   if (!msg.clientMsgId || msg.messageType === 'STICKER') return
+  if (msg.messageType === 'FILE' && parseServerFileContent(msg.content)) {
+    void handleServerFileAction(msg, 'resume')
+    return
+  }
   sendOutgoingMessage(msg)
+}
+
+async function handleServerFileAction(msg: Message, action: TransferAction) {
+  const userId = String(authStore.currentUser?.userId || '')
+  const info = parseServerFileContent(msg.content)
+  if (!userId || !info) return
+  try {
+    if (action === 'cancel') { serverFileStore.cancel(msg); return }
+    if (action === 'open' || action === 'reveal' || action === 'saveAs') {
+      await serverFileStore.localAction(msg, userId, action)
+    } else if (action === 'resume') {
+      if (msg.senderId === userId && msg.status === 'FAILED') {
+        if (info.fileId || serverFileStore.hasSource(msg)) await serverFileStore.send(msg, undefined, sendOutgoingMessage)
+        else {
+          // After a restart the failed card survives, but the browser File must be selected again.
+          const input = document.createElement('input')
+          input.type = 'file'
+          input.onchange = () => {
+            if (String(authStore.currentUser?.userId || '') !== userId) return
+            const file = input.files?.[0]
+            if (file) void serverFileStore.send(msg, file, sendOutgoingMessage).catch(error => showMenuFeedback(error.message, true))
+          }
+          input.click()
+        }
+      } else await serverFileStore.download(msg, userId)
+    }
+  } catch (error) { showMenuFeedback(error instanceof Error ? error.message : '文件操作失败', true) }
 }
 
 // 获取消息的回复预览文本
@@ -3120,6 +3163,19 @@ function enqueueAttachmentDraft(draft: AttachmentDraft) {
   const conversation = chatStore.conversations.find((item) => item.conversationId === draft.conversationId)
   const user = authStore.currentUser
   if (!conversation || !user) return
+  if (conversation.type === 'GROUP' && draft.kind === 'file') {
+    const localMessage = normalizeMessage({
+      conversationId: conversation.conversationId, senderId: user.userId, senderName: user.nickname,
+      senderAvatar: user.avatar, senderSignature: user.signature, messageType: 'FILE',
+      clientMsgId: draft.id, status: 'SENDING', createdAt: new Date().toISOString(),
+      content: JSON.stringify({ transferMode: 'server', fileId: '', fileName: draft.name, fileSize: draft.size, contentType: draft.mimeType }),
+      ...getInitialReadReceipt(conversation),
+    })
+    chatStore.addMessage(localMessage)
+    void serverFileStore.send(localMessage, draft.file, sendOutgoingMessage)
+    attachmentDraftStore.removeDraft(draft.conversationId, draft.id)
+    return
+  }
   const generation = attachmentAccountGeneration
   const accountId = String(user.userId)
   attachmentDraftStore.updateDraft(draft.conversationId, draft.id, { submitted: true, status: 'queued', error: undefined })
@@ -3323,8 +3379,10 @@ function activateFileLabel(event: KeyboardEvent) {
 }
 
 function guardP2pPicker(event: Event) {
-  const reason = p2pAttachmentBlockReason()
-  if (reason) { event.preventDefault(); return }
+  const kind = (event.currentTarget as HTMLElement).querySelector('[webkitdirectory]') ? 'folder' : 'file'
+  const reason = p2pAttachmentBlockReason(undefined, kind)
+  if (reason) { event.preventDefault(); showMenuFeedback(reason, true); return }
+  if (chatStore.currentConversation?.type === 'GROUP') return
   if (window.imDesktop?.pickP2pSources) {
     event.preventDefault()
     const label = event.currentTarget as HTMLElement
@@ -3681,6 +3739,7 @@ async function handleLogout() {
   attachmentAccountGeneration++
   attachmentQueue.clear()
   attachmentDraftStore.clearAll()
+  serverFileStore.reset()
   await Promise.allSettled(attachmentTaskPersistence.pending())
   messageSender.dispose()
   wsManager?.disconnect()
@@ -3782,6 +3841,7 @@ onUnmounted(() => {
   removeNotificationOpenListener?.()
   removeNotificationOpenListener = null
   attachmentDraftStore.clearAll()
+  serverFileStore.reset()
   clearAuthenticatedImages()
   clearAuthenticatedAvatars()
   clearGroupAvatarSelection()
@@ -3845,6 +3905,7 @@ watch(
       wsManager?.disconnect()
       chatStore.cancelPendingSync()
       attachmentDraftStore.clearAll()
+      serverFileStore.reset()
       settingsStore.resetLocal()
       updateUnreadBadge()
     }

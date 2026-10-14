@@ -51,6 +51,9 @@ function nextP2pWriteRequestId() {
 }
 
 contextBridge.exposeInMainWorld('imDesktop', {
+  localFileState: (userId: string, fileId: string) => ipcRenderer.invoke('files:local-state', userId, fileId),
+  saveDownloadedFile: (userId: string, file: unknown, bytes: ArrayBuffer) => ipcRenderer.invoke('files:save', userId, file, bytes),
+  downloadedFileAction: (userId: string, fileId: string, action: string) => ipcRenderer.invoke('files:action', userId, fileId, action),
   loadBuiltinEmojiManifest: (): Promise<unknown> => ipcRenderer.invoke('emoji:builtin-manifest'),
   setP2pAccount: async (userId: string | null) => {
     for (const receiveId of p2pPorts.keys()) closeP2pPort(receiveId)

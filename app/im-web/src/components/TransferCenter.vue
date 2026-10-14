@@ -28,6 +28,10 @@
 import { computed, ref, watch } from 'vue'
 
 export interface TransferCenterItem {
+  storageMode?: 'server'
+  messageStatus?: string
+  localReady?: boolean
+  downloadStatus?: string
   taskId?: string
   transferId: string
   conversationId?: string
@@ -56,7 +60,7 @@ export interface TransferCenterItem {
   shareState?: string
   draft?: boolean
 }
-export type TransferAction = 'pause' | 'resume' | 'cancel' | 'stopSharing' | 'locateSource' | 'open' | 'reveal' | 'locateResult' | 'receiveAgain' | 'changeDestination' | 'retryCleanup'
+export type TransferAction = 'pause' | 'resume' | 'cancel' | 'stopSharing' | 'locateSource' | 'open' | 'reveal' | 'locateResult' | 'receiveAgain' | 'changeDestination' | 'retryCleanup' | 'saveAs'
 export function transferStatusLabel(item: TransferCenterItem): string {
   const label = transferBaseStatusLabel(item)
   return item.cleanupPending ? `${label} · 临时文件待清理` : label

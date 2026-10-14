@@ -17,7 +17,7 @@ import java.util.HexFormat;
 import java.util.UUID;
 
 /**
- * 媒体上传服务：仅处理聊天图片和头像。
+ * 文件上传服务：共用图片、头像和群文件的存储、配额及元数据实现。
  */
 @Service
 public class FileUploadService {
@@ -69,6 +69,21 @@ public class FileUploadService {
         return uploadImage(file, uploaderId, conversationId, properties.getSmallFileMaxSize());
     }
 
+    public long getUploadMaxSize() {
+        return properties.getSmallFileMaxSize();
+    }
+
+    @Transactional
+    public ImFile uploadConversationFile(MultipartFile file, Long uploaderId, Long conversationId) {
+        metadataService.assertGroupMember(uploaderId, conversationId);
+        if (file.getSize() < 0 || file.getSize() > getUploadMaxSize()) {
+            throw new BusinessException(413, "File exceeds upload size limit");
+        }
+        quotaService.assertCanStore(uploaderId, file.getSize());
+        // Arbitrary attachments must never gain inline image privileges from a client MIME header.
+        return storeFile(file, uploaderId, conversationId, "application/octet-stream");
+    }
+
     /**
      * 上传用户头像。
      *
@@ -117,7 +132,7 @@ public class FileUploadService {
             long maxSize) {
         String detectedContentType = validateImageUpload(file, maxSize);
         quotaService.assertCanStore(uploaderId, file.getSize());
-        return storeImage(file, uploaderId, conversationId, detectedContentType);
+        return storeFile(file, uploaderId, conversationId, detectedContentType);
     }
 
     /**
@@ -125,7 +140,7 @@ public class FileUploadService {
      * <p>
      * 先写存储再写数据库；若数据库写入失败则删除已存储对象，避免产生孤儿文件。
      */
-    private ImFile storeImage(
+    private ImFile storeFile(
             MultipartFile file,
             Long uploaderId,
             Long conversationId,
@@ -157,7 +172,7 @@ public class FileUploadService {
             }
             throw new BusinessException(
                     500,
-                    "Failed to upload image",
+                    "Failed to upload file",
                     e);
         }
     }

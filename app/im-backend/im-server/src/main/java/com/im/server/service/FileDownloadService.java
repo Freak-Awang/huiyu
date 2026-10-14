@@ -3,10 +3,12 @@ package com.im.server.service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.im.common.entity.ImConversationMember;
 import com.im.common.entity.ImFile;
+import com.im.common.entity.ImMessage;
 import com.im.common.entity.SysUser;
 import com.im.common.exception.BusinessException;
 import com.im.server.mapper.ConversationMemberMapper;
 import com.im.server.mapper.UserMapper;
+import com.im.server.mapper.MessageMapper;
 import com.im.server.service.storage.FileStorageClient;
 import com.im.server.service.storage.FileStorageRouter;
 import com.im.server.service.storage.StoredObject;
@@ -24,16 +26,18 @@ public class FileDownloadService {
     private final ConversationMemberMapper conversationMemberMapper;
     private final UserMapper userMapper;
     private final FileStorageRouter storageRouter;
+    private final MessageMapper messageMapper;
 
     public FileDownloadService(
             FileMetadataService metadataService,
             ConversationMemberMapper conversationMemberMapper,
             UserMapper userMapper,
-            FileStorageRouter storageRouter) {
+            FileStorageRouter storageRouter, MessageMapper messageMapper) {
         this.metadataService = metadataService;
         this.conversationMemberMapper = conversationMemberMapper;
         this.userMapper = userMapper;
         this.storageRouter = storageRouter;
+        this.messageMapper = messageMapper;
     }
 
     /**
@@ -56,7 +60,17 @@ public class FileDownloadService {
             throw new BusinessException(410, "File has expired");
         }
         if (!ImageTypeDetector.isSafeInlineType(imFile.getContentType())) {
-            throw new BusinessException(410, "Server-backed file attachments are no longer available");
+            metadataService.assertGroupMember(userId, imFile.getConversationId());
+            Long references = messageMapper.selectCount(new LambdaQueryWrapper<ImMessage>()
+                    .eq(ImMessage::getConversationId, imFile.getConversationId())
+                    .eq(ImMessage::getMessageType, "FILE")
+                    .ne(ImMessage::getStatus, "RECALLED")
+                    .apply("JSON_UNQUOTE(JSON_EXTRACT(IF(JSON_VALID(content), content, '{}'), '$.transferMode')) = {0}", "server")
+                    .apply("JSON_UNQUOTE(JSON_EXTRACT(IF(JSON_VALID(content), content, '{}'), '$.fileId')) = {0}", fileId.toString()));
+            if (references == null || references == 0) {
+                throw new BusinessException(403, "No permission to download this file");
+            }
+            return imFile;
         }
         if (!canAccessFile(userId, imFile)) {
             throw new BusinessException(403, "No permission to download this file");

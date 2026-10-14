@@ -31,6 +31,27 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 class ImWebSocketHandlerMessageTest {
+    @Test
+    void groupFileBroadcastsSameMessageToOnlineMembersAndUsesNormalAck() throws Exception {
+        ImMessage stored = new ImMessage(); stored.setId(501L); stored.setConversationId(20L); stored.setSenderId(10L);
+        stored.setMessageType("FILE"); stored.setClientMsgId("file1"); stored.setStatus("SENT");
+        stored.setContent("{\"transferMode\":\"server\",\"fileId\":\"7\"}"); stored.setCreateTime(LocalDateTime.now());
+        when(messages.sendMessage(eq(10L), any())).thenReturn(stored);
+        when(members.selectList(any())).thenReturn(java.util.stream.Stream.of(10L, 11L, 12L, 13L).map(id -> {
+            ImConversationMember member = new ImConversationMember(); member.setUserId(id); return member;
+        }).toList());
+        when(sessions.hasLocalSessions(11L)).thenReturn(true);
+        when(sessions.hasLocalSessions(12L)).thenReturn(true);
+        JsonNode ack = send("{\"conversationId\":20,\"messageType\":\"FILE\",\"clientMsgId\":\"file1\",\"content\":\"{}\"}");
+        assertThat(ack.path("cmd").asText()).isEqualTo("MESSAGE_ACK");
+        ArgumentCaptor<String> push = ArgumentCaptor.forClass(String.class);
+        verify(sessions).sendToUser(eq(11L), push.capture());
+        verify(sessions).sendToUser(12L, push.getValue());
+        verify(sessions, never()).sendToUser(eq(10L), any());
+        verify(sessions, never()).sendToUser(eq(13L), any());
+        assertThat(json.readTree(push.getValue()).path("data").path("messageId").asLong()).isEqualTo(501L);
+        assertThat(json.readTree(push.getValue()).path("cmd").asText()).isEqualTo("MESSAGE_RECEIVE");
+    }
     private final ObjectMapper json = new ObjectMapper();
     private MessageService messages;
     private WebSocketSessionManager sessions;

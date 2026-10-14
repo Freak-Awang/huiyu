@@ -27,6 +27,7 @@ import { configureInternalCertificateTrust } from './internalCertificateTrust.js
 import { createWindowModeController, LOGIN_WINDOW_SIZE } from './windowMode.js'
 import { listLocalDrafts, saveLocalDraft } from './localDrafts.js'
 import { registerContextMenuHandlers, safeExternalUrl } from './contextMenu.js'
+import { registerDownloadedFileHandlers } from './downloadedFiles.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
@@ -513,6 +514,7 @@ ipcMain.handle('drafts:save', (event, userId: string, conversationId: string, dr
 const p2pNative = registerP2pHandlers({ assertTrusted: assertMainWindowSender,
   getWindow: () => mainWindow || undefined, getStorageDirectory: getStorageLocation })
 registerContextMenuHandlers(assertMainWindowSender, () => mainWindow)
+registerDownloadedFileHandlers(assertMainWindowSender, getStorageLocation, () => mainWindow)
 
 // ==================== 应用生命周期 ====================
 

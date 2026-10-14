@@ -40,6 +40,84 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class MessageServiceImplTest {
 
+    @Test
+    void groupFileUsesOneCanonicalMessageAndExistingDeliveryRows() {
+        arrangeSend("member", 2);
+        when(conversationMemberMapper.selectList(any())).thenReturn(List.of(member(10L, "member"), member(11L, "member"), member(12L, "member")));
+        ImFile file = serverFile();
+        when(fileMetadataService.getById(2L)).thenReturn(file);
+        ImMessage message = messageService.sendMessage(10L, serverRequest());
+        assertThat(message.getStatus()).isEqualTo("SENT");
+        assertThat(message.getContent()).contains("report.pdf", "\"fileSize\":5", "\"fileId\":\"2\"", "/api/files/download/2").doesNotContain("attacker", "receiverId");
+        verify(messageMapper).insert(any(ImMessage.class));
+        verify(messageDeliveryMapper, org.mockito.Mockito.times(3)).insert(any(com.im.common.entity.ImMessageDelivery.class));
+        verify(fileMetadataService).assertGroupMember(10L, 1L);
+        verifyNoInteractions(p2pShareService);
+    }
+
+    @Test
+    void groupFileRetryReturnsSameMessageWithoutDuplicateDelivery() {
+        when(conversationMemberMapper.selectOne(any())).thenReturn(member(10L, "member"));
+        when(fileMetadataService.getById(2L)).thenReturn(serverFile());
+        ImMessage existing = new ImMessage(); existing.setId(100L); existing.setConversationId(1L); existing.setMessageType("FILE");
+        when(messageMapper.selectOne(any())).thenReturn(existing);
+        assertThat(messageService.sendMessage(10L, serverRequest())).isSameAs(existing);
+        org.mockito.Mockito.verify(messageMapper, org.mockito.Mockito.never()).insert(any(ImMessage.class));
+        verifyNoInteractions(messageDeliveryMapper);
+        existing.setConversationId(2L);
+        assertThatThrownBy(() -> messageService.sendMessage(10L, serverRequest())).isInstanceOf(BusinessException.class).extracting("code").isEqualTo(409);
+    }
+
+    @Test
+    void offlineMemberAndNewMemberUseNormalPendingAndHistoryFileMetadata() {
+        ImMessage message = new ImMessage(); message.setId(100L); message.setConversationId(1L); message.setSenderId(10L);
+        message.setMessageType("FILE"); message.setStatus("SENT"); message.setContent(serverRequest().getContent());
+        var delivery = new com.im.common.entity.ImMessageDelivery(); delivery.setMessageId(100L); delivery.setUserId(12L); delivery.setDelivered(0);
+        when(messageDeliveryMapper.selectList(any())).thenReturn(List.of(delivery));
+        when(messageMapper.selectBatchIds(any())).thenReturn(List.of(message));
+        when(userMapper.selectBatchIds(any())).thenReturn(List.of(user(10L)));
+        assertThat(messageService.getPendingMessages(12L, 100)).singleElement().satisfies(vo -> {
+            assertThat(vo.getMessageType()).isEqualTo("FILE"); assertThat(vo.getContent()).isEqualTo(message.getContent());
+        });
+        when(conversationMemberMapper.selectOne(any())).thenReturn(member(13L, "member"));
+        when(messageMapper.selectCount(any())).thenReturn(1L);
+        when(messageMapper.selectList(any())).thenReturn(List.of(message));
+        assertThat(messageService.getMessages(13L, 1L, null, 50).getData()).singleElement().satisfies(vo -> assertThat(vo.getContent()).isEqualTo(message.getContent()));
+        verifyNoInteractions(p2pShareService, fileMetadataService);
+    }
+
+    @Test
+    void groupFileRejectsWrongOwnerOrConversationAndExpiredFile() {
+        when(conversationMemberMapper.selectOne(any())).thenReturn(member(10L, "member"));
+        ImFile file = serverFile(); when(fileMetadataService.getById(2L)).thenReturn(file);
+        file.setUploaderId(11L);
+        assertThatThrownBy(() -> messageService.sendMessage(10L, serverRequest())).isInstanceOf(BusinessException.class).extracting("code").isEqualTo(403);
+        file.setUploaderId(10L); file.setConversationId(3L);
+        assertThatThrownBy(() -> messageService.sendMessage(10L, serverRequest())).isInstanceOf(BusinessException.class).extracting("code").isEqualTo(403);
+        file.setConversationId(1L); file.setExpiresAt(java.time.LocalDateTime.now().minusMinutes(1));
+        assertThatThrownBy(() -> messageService.sendMessage(10L, serverRequest())).isInstanceOf(BusinessException.class).extracting("code").isEqualTo(404);
+        verifyNoInteractions(messageMapper);
+    }
+
+    @Test
+    void nonMemberCannotSendGroupFile() {
+        assertThatThrownBy(() -> messageService.sendMessage(10L, serverRequest())).isInstanceOf(BusinessException.class).extracting("code").isEqualTo(403);
+        verifyNoInteractions(fileMetadataService, messageMapper);
+    }
+
+    private ImFile serverFile() {
+        ImFile file = file(2L, 1L); file.setUploaderId(10L); file.setFileSize(5L);
+        file.setOriginalName("report.pdf"); file.setContentType("application/octet-stream"); file.setSha256("a".repeat(64));
+        return file;
+    }
+
+    private SendMessageRequest serverRequest() {
+        SendMessageRequest request = new SendMessageRequest();
+        request.setConversationId(1L); request.setMessageType("FILE"); request.setClientMsgId("group-file-1");
+        request.setContent("{\"transferMode\":\"server\",\"fileId\":\"2\",\"name\":\"attacker\",\"url\":\"https://attacker\"}");
+        return request;
+    }
+
     @Mock
     private MessageMapper messageMapper;
 

@@ -26,7 +26,7 @@ vi.mock('../utils/localMessageStore', () => ({
 
 import { useChatStore } from './chat'
 import { listConversations } from '../api/conversation'
-import { getPendingMessages, acknowledgeMessage, markRead, getMessages } from '../api/message'
+import { getPendingMessages, acknowledgeMessage, markRead, getMessages, normalizeMessage } from '../api/message'
 import { upsertLocalMessage, canUseLocalMessageStore, listLocalMessages } from '../utils/localMessageStore'
 
 function message(messageId: string, createdAt: string, content = messageId): Message {
@@ -76,6 +76,21 @@ function conversation(): Conversation {
 
 describe('ChatStore historical message merge', () => {
   beforeEach(() => setActivePinia(createPinia()))
+
+  it('updates group FILE unread, preview, time and ordering once across repeated pushes and history', async () => {
+    const store = useChatStore()
+    store.conversations.push({ ...conversation(), conversationId: 'another' }, { ...conversation(), type: 'GROUP' })
+    const msg = normalizeMessage({ ...message('500', '2026-09-24T10:00:00Z'), messageType: 'FILE', status: 'SENT', clientMsgId: 'group-file',
+      content: JSON.stringify({ transferMode: 'server', fileId: '7', fileName: '设计.zip', fileSize: 3 }) })
+    await store.receiveMessage(msg, 'me', true)
+    await store.receiveMessage(msg, 'me', true)
+    expect(store.getUnreadCount('conversation-1')).toBe(1)
+    expect(store.conversations[0]).toMatchObject({ conversationId: 'conversation-1', lastMessage: { content: '[文件] 设计.zip', createdAt: msg.createdAt } })
+    vi.mocked(getMessages).mockResolvedValueOnce({ data: { records: [msg] } } as never)
+    await store.fetchMessages('conversation-1')
+    expect(store.messages.get('conversation-1')).toHaveLength(1)
+    expect(store.messages.get('conversation-1')![0]!.content).toBe(msg.content)
+  })
 
   it('keeps the last successful preview through typing, pending sends and failures, then updates on ACK', () => {
     const store = useChatStore()

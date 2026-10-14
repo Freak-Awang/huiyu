@@ -28,6 +28,36 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class FileUploadServiceTest {
 
+    @Test
+    void groupUploadUsesOneExistingStorageObjectAndUniqueKeysForSameName() throws Exception {
+        when(properties.getSmallFileMaxSize()).thenReturn(104857600L);
+        mockImageUploadStorage();
+        fileUploadService.uploadConversationFile(file("report.pdf"), 10L, 20L);
+        fileUploadService.uploadConversationFile(file("report.pdf"), 10L, 20L);
+        var keys = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(storageClient, org.mockito.Mockito.times(2)).save(keys.capture(), any());
+        org.assertj.core.api.Assertions.assertThat(keys.getAllValues()).doesNotHaveDuplicates().allMatch(key -> key.startsWith("files/"));
+        verify(metadataService, org.mockito.Mockito.times(2)).assertGroupMember(10L, 20L);
+        verify(metadataService, org.mockito.Mockito.times(2)).createAvailableFile(eq("report.pdf"), anyString(), any(), eq("application/octet-stream"), eq(10L), eq(20L), anyString(), eq("minio"), eq("im-files"));
+    }
+
+    @Test
+    void groupUploadRejectsRemovedMemberBeforeWritingBytes() {
+        org.mockito.Mockito.doThrow(new BusinessException(403, "Not a member")).when(metadataService).assertGroupMember(10L, 20L);
+        assertThatThrownBy(() -> fileUploadService.uploadConversationFile(file("x"), 10L, 20L)).isInstanceOf(BusinessException.class);
+        org.mockito.Mockito.verifyNoInteractions(storageRouter, storageClient, quotaService);
+    }
+
+    @Test
+    void groupUploadUsesConfiguredLimitAndAcceptsEmptyFile() throws Exception {
+        when(properties.getSmallFileMaxSize()).thenReturn(2L);
+        assertThatThrownBy(() -> fileUploadService.uploadConversationFile(new MockMultipartFile("file", "large", "text/plain", new byte[3]), 10L, 20L)).isInstanceOf(BusinessException.class).extracting("code").isEqualTo(413);
+        mockImageUploadStorage();
+        fileUploadService.uploadConversationFile(new MockMultipartFile("file", "empty", "text/plain", new byte[0]), 10L, 20L);
+        verify(quotaService).assertCanStore(10L, 0L);
+        verify(storageClient).save(anyString(), any());
+    }
+
     @Mock
     private FileMetadataService metadataService;
 

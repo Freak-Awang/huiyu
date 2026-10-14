@@ -23,6 +23,9 @@ function message(conversationId: string, id: number, text = `消息 ${id}`): Mes
 }
 const histories = Object.fromEntries(conversations.map(conv => [conv.conversationId,
   Array.from({ length: 90 }, (_, index) => message(conv.conversationId, index + 100))]))
+const savedGroupFile = localStorage.getItem('fixture-group-file')
+if (savedGroupFile) histories.group!.push(normalizeMessage(JSON.parse(savedGroupFile)))
+const fixtureFileHash = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
 function page(id: string, before?: string) {
   return (histories[id] || []).filter(item => !before || Number(item.messageId) < Number(before)).slice(-50)
 }
@@ -35,6 +38,8 @@ const messageGates = new Map<string, ReturnType<typeof deferred>>()
 const imageGates = new Map<string, ReturnType<typeof deferred>>()
 const apiCalls: string[] = []
 let pendingSave: ReturnType<typeof deferred> | undefined
+let uploadGate: ReturnType<typeof deferred> | undefined
+const savedDownloads = new Map<string, { fileId: string; name: string; size: number; sha256: string }>()
 window.imDesktop = {
   getVersion: async () => 'fixture', getPlatform: async () => 'win32', openExternal: async () => true,
   listMessages: async (_user, id, before) => page(id, before),
@@ -42,6 +47,9 @@ window.imDesktop = {
   upsertMessage: async () => { await pendingSave?.promise; return true },
   loadBuiltinEmojiManifest: async () => ({ version: 1, packId: 'fixture', items: [] }),
   messageLibrary: async () => ({ deleted: {}, favorites: [] }),
+  localFileState: async (userId, fileId) => savedDownloads.get(`${userId}:${fileId}`) || null,
+  saveDownloadedFile: async (userId, file) => { savedDownloads.set(`${userId}:${file.fileId}`, file); return true },
+  downloadedFileAction: async () => true,
 }
 http.defaults.adapter = async config => {
   const url = config.url || ''
@@ -55,13 +63,18 @@ http.defaults.adapter = async config => {
   else if (['/api/depts/tree', '/api/users/list', '/api/messages/pending'].includes(url)) data = []
   else if (url === '/api/auth/ws-ticket') data = { ticket: 'fixture' }
   else if (url === '/api/messages/policy') data = { recallWindowMs: 120000, serverTime: Date.now() }
+  else if (url === '/api/files/policy') data = { maxUploadSize: 104857600 }
+  else if (url === '/api/files/upload') {
+    await uploadGate?.promise
+    data = { id: '7', originalName: '群文件.pdf', size: 3, contentType: 'application/octet-stream', sha256: fixtureFileHash }
+  }
   else if (/^\/api\/messages\/(one|group|slow)$/.test(url)) {
     const id = url.split('/').at(-1)!
     await messageGates.get(id)?.promise
     data = { records: [...page(id, config.params?.beforeMessageId)].reverse() }
   } else if (url.startsWith('/api/files/download/')) {
     await imageGates.get(url.split('/').at(-1)!)?.promise
-    data = new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="280" height="420"><rect width="280" height="420" fill="steelblue"/></svg>'], { type: 'image/svg+xml' })
+    data = /\/\d+$/.test(url) ? new Blob(['abc']) : new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="280" height="420"><rect width="280" height="420" fill="steelblue"/></svg>'], { type: 'image/svg+xml' })
   } else if (url.includes('/p2p/')) data = []
   else if (!url.startsWith('/api/messages/ack/') && !url.startsWith('/api/messages/read/') && url !== '/api/auth/logout') {
     throw new Error(`Unexpected fixture request: ${url}`)
@@ -82,9 +95,15 @@ class FixtureSocket {
   }
   send(text: string) {
     const packet: { cmd: string; seq: number; data: Record<string, unknown> } = JSON.parse(text)
+    const messageId = packet.cmd === 'MESSAGE_SEND' ? String(++sequence) : ''
+    if (packet.cmd === 'MESSAGE_SEND' && packet.data.messageType === 'FILE') {
+      const stored = normalizeMessage({ ...packet.data, messageId, senderId: '1', messageType: 'FILE', status: 'SENT', createdAt: new Date().toISOString() })
+      histories.group!.push(stored)
+      localStorage.setItem('fixture-group-file', JSON.stringify(stored))
+    }
     queueMicrotask(() => this.onmessage?.(new MessageEvent('message', { data: JSON.stringify({
       cmd: `${packet.cmd}_ACK`, seq: packet.seq,
-      data: packet.cmd === 'MESSAGE_SEND' ? { messageId: String(++sequence), status: 'SENT' } : { ok: true, online: false, statuses: [] },
+      data: packet.cmd === 'MESSAGE_SEND' ? { messageId, status: 'SENT' } : { ok: true, online: false, statuses: [] },
     }) })))
   }
   close() { this.readyState = 3; this.onclose?.() }
@@ -162,6 +181,7 @@ async function run() {
     mount()
     await until(() => chat.currentConversation?.conversationId === 'group' && bottom() && chat.currentMessages.length >= 50, 'cold restore')
     check(bottom(), 'Cold restart restores the saved group at its latest message, without an old scrollTop')
+    check(document.querySelector('.file-message-card')?.textContent?.includes('已发送'), 'Cold restart restores group FILE metadata as sent without a temporary File or P2P task')
     return results
   }
   await auth.login('fixture', 'fixture', true)
@@ -287,6 +307,30 @@ async function run() {
 
   await select('group')
   check(bottom(), 'Group selection opens at the latest message')
+  uploadGate = deferred()
+  const fileInput = document.querySelector<HTMLInputElement>('label[title="发送文件"] input')!
+  const payload = new DataTransfer(); payload.items.add(new File(['abc'], '群文件.pdf'))
+  fileInput.files = payload.files; fileInput.dispatchEvent(new Event('change'))
+  await frames()
+  document.querySelector<HTMLButtonElement>('.send-btn')!.click()
+  await until(() => !!document.querySelector('.file-message-card'), 'optimistic group FILE card')
+  check(document.querySelector('.file-message-card')!.textContent!.includes('正在发送'), 'Group selection creates the shared file card before upload completes')
+  uploadGate.resolve(); uploadGate = undefined
+  await until(() => !!document.querySelector('.file-message-card')?.textContent?.includes('已发送'), 'group FILE ACK')
+  const sentFile = chat.currentMessages.find(item => item.messageType === 'FILE')!
+  check(document.querySelectorAll('.file-message-card').length === 1 && !document.querySelector('.file-message-card')!.textContent!.includes('等待对方'), 'Group ACK completes one sender card without P2P or recipient receipt')
+  FixtureSocket.current.receive('MESSAGE_RECEIVE', sentFile)
+  await frames()
+  check(document.querySelectorAll('.file-message-card').length === 1, 'A group FILE self echo does not duplicate the card')
+  const received = normalizeMessage({ ...sentFile, messageId: String(++sequence), clientMsgId: 'received-file', senderId: '2' })
+  histories.group!.push(received); FixtureSocket.current.receive('MESSAGE_RECEIVE', received)
+  await until(() => document.querySelectorAll('.file-message-card').length === 2, 'received group FILE')
+  const receivedCard = document.querySelectorAll<HTMLElement>('.file-message-card')[1]!
+  Array.from(receivedCard.querySelectorAll('button')).find(button => button.textContent === '下载')!.click()
+  await until(() => receivedCard.textContent!.includes('已下载'), 'group download hash and save')
+  check(receivedCard.textContent!.includes('打开') && savedDownloads.has('1:7'), 'Group receiver downloads, verifies SHA-256 and saves before offering Open')
+  await select('one'); await select('group')
+  check(document.querySelectorAll('.file-message-card').length === 2, 'Group FILE history survives leaving and re-entering the conversation')
   const slow = deferred(); messageGates.set('slow', slow)
   const slowIndex = chat.conversations.findIndex(item => item.conversationId === 'slow')
   document.querySelectorAll<HTMLElement>('.conv-item')[slowIndex]!.click()
@@ -315,6 +359,7 @@ async function run() {
   mount()
   await until(() => chat.currentConversation?.conversationId === 'group' && chat.currentMessages.length >= 50 && bottom(), 'relogin restore')
   check(bottom(), 'Manual logout/login restores the saved conversation at the latest message')
+  check(Array.from(document.querySelectorAll('.file-message-card')).some(card => card.textContent?.includes('已发送')), 'Relogin restores sender group FILE as sent')
   await readHistory()
   check(!bottom(), 'The cold-restart fixture exits while reading old messages')
   return results
