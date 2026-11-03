@@ -26,3 +26,6 @@ app/im-web/release/
 **/__pycache__/
 *.pyc
 .eslintcache
+
+# Build bundle artifacts (误提交的大文件，如 huiyu-main.bundle)
+*.bundle
