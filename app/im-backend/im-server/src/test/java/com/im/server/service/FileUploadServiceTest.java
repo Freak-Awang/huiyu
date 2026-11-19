@@ -80,7 +80,7 @@ class FileUploadServiceTest {
      * 验证会话图片上传：校验会话成员身份→存储到 MinIO→创建文件元数据（持久化、会话绑定）。
      */
     @Test
-    void conversationImageUploadIsPersistentAndConversationScoped() throws Exception {
+    void conversationImageUploadIsConversationScoped() throws Exception {
         when(properties.getSmallFileMaxSize()).thenReturn(104857600L);
         mockImageUploadStorage();
 
@@ -101,10 +101,10 @@ class FileUploadServiceTest {
     }
 
     /**
-     * 验证头像上传：独立文件（conversationId=null），持久化存储。
+     * 验证头像上传：独立文件（conversationId=null），通过统一的中转存储。
      */
     @Test
-    void avatarUploadIsPersistentStandaloneImage() throws Exception {
+    void avatarUploadIsStandaloneImage() throws Exception {
         mockImageUploadStorage();
 
         fileUploadService.uploadAvatarFile(image("avatar.png"), 10L);
@@ -123,10 +123,10 @@ class FileUploadServiceTest {
     }
 
     /**
-     * 验证群头像上传：绑定会话 ID，持久化存储。
+     * 验证群头像上传：绑定会话 ID，通过统一的中转存储。
      */
     @Test
-    void groupAvatarUploadIsPersistentAndConversationScoped() throws Exception {
+    void groupAvatarUploadIsConversationScoped() throws Exception {
         mockImageUploadStorage();
 
         fileUploadService.uploadGroupAvatarFile(image("group.png"), 10L, 20L);

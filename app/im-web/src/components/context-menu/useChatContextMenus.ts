@@ -137,11 +137,13 @@ export function useChatContextMenus(actions: ChatMenuActions) {
       if (message.messageType === 'FILE' && parseServerFileContent(message.content)) {
         const item = serverFiles.item(message, account)
         if (item.localReady) {
-          commands.open = () => serverFiles.localAction(message, account, 'open')
-          commands.reveal = () => serverFiles.localAction(message, account, 'reveal')
+          if (!item.browserDownload) {
+            commands.open = () => serverFiles.localAction(message, account, 'open')
+            commands.reveal = () => serverFiles.localAction(message, account, 'reveal')
+          }
           commands.save = () => serverFiles.localAction(message, account, 'saveAs')
         }
-        commands.download = () => serverFiles.download(message, account)
+        if (!item.expired && !item.localReady) commands.download = () => serverFiles.download(message, account)
       }
       for (const id of Object.keys(commands) as MessageCommand[]) {
         const run = commands[id]!

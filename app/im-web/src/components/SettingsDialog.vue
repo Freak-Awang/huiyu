@@ -35,7 +35,7 @@
 
         <div class="sidebar-account">
           <div class="sidebar-avatar">
-            <img v-if="authStore.currentUser?.avatar" :src="authStore.currentUser.avatar" alt="" />
+            <img v-if="ownAvatar" :src="ownAvatar" alt="" />
             <span v-else>{{ avatarText }}</span>
           </div>
           <div>
@@ -60,7 +60,7 @@
           <section v-if="activeSection === 'account'" class="settings-page account-page">
             <div class="account-hero">
               <div class="account-avatar">
-                <img v-if="authStore.currentUser?.avatar" :src="authStore.currentUser.avatar" alt="" />
+                <img v-if="ownAvatar" :src="ownAvatar" alt="" />
                 <span v-else>{{ avatarText }}</span>
               </div>
               <div class="account-identity">
@@ -279,6 +279,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import appLogo from '../assets/linghui-im logo.png'
+import { localAvatarUrl } from '../utils/localAvatars'
 import { useAuthStore } from '../stores/auth'
 import { useSettingsStore } from '../stores/settings'
 import { useUpdateStore } from '../stores/update'
@@ -375,6 +376,7 @@ const shortcutRows = computed(() => [
 
 const activeMeta = computed(() => sections.find((item) => item.key === activeSection.value) || sections[0])
 const displayName = computed(() => authStore.currentUser?.nickname || authStore.currentUser?.username || 'ArtTalk 用户')
+const ownAvatar = computed(() => localAvatarUrl(authStore.currentUser?.avatar))
 const avatarText = computed(() => displayName.value.slice(0, 1).toUpperCase())
 const canManageLocalMessages = computed(() => !!window.imDesktop?.getMessageStats && !!authStore.currentUser?.userId)
 const canUseStorageLocation = computed(() => (

@@ -13,6 +13,12 @@ const task = (patch: Partial<TransferCenterItem> = {}): TransferCenterItem => ({
 const render = (patch: Partial<TransferCenterItem>) => renderToString(createSSRApp(FileMessageCard, { item: task(patch) }))
 
 describe('chat file card lifecycle', () => {
+  it('offers local actions after expiry only for a saved copy', async () => {
+    const item = { storageMode: 'server' as const, direction: 'receive' as const, expired: true }
+    expect(await render({ ...item, status: 'waiting' })).toContain('请发送方重发')
+    expect(await render({ ...item, status: 'waiting' })).not.toMatch(/>下载<|>打开</)
+    expect(await render({ ...item, status: 'completed', localReady: true })).toContain('>打开<')
+  })
   it('shows a sent group file without waiting for any recipient and offers download on a new device', async () => {
     const html = await render({ storageMode: 'server', messageStatus: 'SENT', status: 'completed', localReady: false })
     expect(html).toContain('已发送'); expect(html).toContain('下载')

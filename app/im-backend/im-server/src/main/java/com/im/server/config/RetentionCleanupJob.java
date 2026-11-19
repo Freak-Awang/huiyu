@@ -27,14 +27,13 @@ public class RetentionCleanupJob {
     /**
      * 定时清理过期媒体文件。
      * <p>
-     * 默认每天凌晨 3:15 执行，可通过 {@code retention.cleanup.cron} 配置。
+     * 默认每五分钟执行，可通过 {@code retention.cleanup.cron} 配置。
      * 清理失败仅记录日志，不影响应用正常运行。
      * </p>
      */
-    @Scheduled(cron = "${retention.cleanup.cron:0 15 3 * * *}")
+    @Scheduled(cron = "${retention.cleanup.cron:0 */5 * * * *}")
     public void cleanupExpiredContent() {
         try {
-            // Temporary standalone files expire by policy; scheduled failure is logged but never blocks the app.
             fileRetentionService.cleanupExpiredTemporaryFiles();
         } catch (Exception e) {
             log.error("Retention cleanup failed", e);

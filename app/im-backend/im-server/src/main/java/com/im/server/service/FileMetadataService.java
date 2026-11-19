@@ -1,11 +1,13 @@
 package com.im.server.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.im.common.dto.FileVO;
 import com.im.common.entity.ImConversationMember;
 import com.im.common.entity.ImFile;
 import com.im.common.entity.SysUser;
 import com.im.common.exception.BusinessException;
+import com.im.common.util.ServerTime;
 import com.im.server.mapper.ConversationMemberMapper;
 import com.im.server.mapper.FileMapper;
 import com.im.server.mapper.ConversationMapper;
@@ -13,6 +15,7 @@ import com.im.server.mapper.UserMapper;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 
 /**
  * 媒体元数据服务：负责聊天图片和头像元数据的持久化与查询。
@@ -22,6 +25,7 @@ public class FileMetadataService {
 
     public static final String STATUS_AVAILABLE = "AVAILABLE";
     public static final String STATUS_EXPIRED = "EXPIRED";
+    private static final int RELAY_DAYS = 7;
 
     private final FileMapper fileMapper;
     private final ConversationMemberMapper conversationMemberMapper;
@@ -86,9 +90,11 @@ public class FileMetadataService {
         imFile.setObjectKey(objectKey);
         imFile.setStatus(STATUS_AVAILABLE);
         imFile.setDownloadCount(0);
-        imFile.setCreateTime(LocalDateTime.now());
-        imFile.setTemporary(0);
-        imFile.setExpiresAt(null);
+        // Match MySQL DATETIME precision so the upload response and later reads agree.
+        LocalDateTime uploadedAt = LocalDateTime.now().truncatedTo(ChronoUnit.SECONDS);
+        imFile.setCreateTime(uploadedAt);
+        imFile.setTemporary(1);
+        imFile.setExpiresAt(uploadedAt.plusDays(RELAY_DAYS));
         fileMapper.insert(imFile);
         return imFile;
     }
@@ -99,8 +105,10 @@ public class FileMetadataService {
      * @param imFile 文件实体
      */
     public void markExpired(ImFile imFile) {
-        imFile.setStatus(STATUS_EXPIRED);
-        fileMapper.updateById(imFile);
+        fileMapper.update(null, new LambdaUpdateWrapper<ImFile>()
+                .eq(ImFile::getId, imFile.getId())
+                .eq(ImFile::getStatus, STATUS_AVAILABLE)
+                .set(ImFile::getStatus, STATUS_EXPIRED));
     }
 
     /**
@@ -109,12 +117,9 @@ public class FileMetadataService {
      * @param fileId 文件 ID
      */
     public void incrementDownloadCount(Long fileId) {
-        ImFile imFile = fileMapper.selectById(fileId);
-        if (imFile == null) {
-            return;
-        }
-        imFile.setDownloadCount((imFile.getDownloadCount() == null ? 0 : imFile.getDownloadCount()) + 1);
-        fileMapper.updateById(imFile);
+        fileMapper.update(null, new LambdaUpdateWrapper<ImFile>()
+                .eq(ImFile::getId, fileId)
+                .setSql("download_count = download_count + 1"));
     }
 
     /**
@@ -169,7 +174,7 @@ public class FileMetadataService {
         vo.setUploaderName(uploader != null ? uploader.getNickname() : null);
         vo.setCreatedAt(file.getCreateTime());
         vo.setDownloadCount(file.getDownloadCount());
-        vo.setExpiresAt(file.getExpiresAt());
+        vo.setExpiresAt(ServerTime.toIsoString(file.getExpiresAt()));
         return vo;
     }
 

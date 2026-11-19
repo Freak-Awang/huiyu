@@ -1,8 +1,10 @@
 import { shallowRef } from 'vue'
+import { isExpiredDownload } from './fileTransfer'
 
 /** Reuse decoded image URLs across conversations; retain active images and bound idle ones. */
 export function useImageUrlCache(download: (id: string) => Promise<Blob>, maxEntries = 64, maxBytes = 64 * 1024 ** 2) {
   const urls = shallowRef<Record<string, string>>({})
+  const errors = shallowRef<Record<string, string>>({})
   const entries = new Map<string, { url: string; size: number; used: number }>()
   const pending = new Map<string, Promise<void>>()
   let retained = new Set<string>()
@@ -29,7 +31,7 @@ export function useImageUrlCache(download: (id: string) => Promise<Blob>, maxEnt
     const cached = urls.value[id]
     const entry = entries.get(id)
     if (entry) entry.used = ++sequence
-    if (!cached && !pending.has(id)) {
+    if (!cached && !pending.has(id) && !errors.value[id]) {
       const epoch = generation
       const request = download(id).then(blob => {
         if (epoch !== generation) return
@@ -37,7 +39,10 @@ export function useImageUrlCache(download: (id: string) => Promise<Blob>, maxEnt
         entries.set(id, { url, size: blob.size, used: ++sequence })
         urls.value = { ...urls.value, [id]: url }
         prune()
-      }).catch(() => undefined).finally(() => {
+      }).catch(error => {
+        if (epoch === generation) errors.value = { ...errors.value,
+          [id]: isExpiredDownload(error) ? '图片已过期，请发送方重发' : '图片加载失败' }
+      }).finally(() => {
         if (pending.get(id) === request) pending.delete(id)
       })
       pending.set(id, request)
@@ -57,7 +62,15 @@ export function useImageUrlCache(download: (id: string) => Promise<Blob>, maxEnt
     pending.clear()
     retained.clear()
     urls.value = {}
+    errors.value = {}
   }
 
-  return { get, retain, clear }
+  function retry(id: string) {
+    const next = { ...errors.value }
+    delete next[id]
+    errors.value = next
+    get(id)
+  }
+
+  return { get, retain, clear, errors, retry }
 }

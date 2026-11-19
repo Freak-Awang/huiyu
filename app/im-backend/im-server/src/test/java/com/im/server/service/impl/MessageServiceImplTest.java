@@ -2,6 +2,7 @@ package com.im.server.service.impl;
 
 import com.im.common.dto.SendMessageRequest;
 import com.im.common.result.PageResult;
+import com.im.common.util.ServerTime;
 import com.im.common.entity.ImConversation;
 import com.im.common.entity.ImConversationMember;
 import com.im.common.entity.ImFile;
@@ -22,6 +23,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -45,9 +47,11 @@ class MessageServiceImplTest {
         arrangeSend("member", 2);
         when(conversationMemberMapper.selectList(any())).thenReturn(List.of(member(10L, "member"), member(11L, "member"), member(12L, "member")));
         ImFile file = serverFile();
+        file.setExpiresAt(LocalDateTime.now().plusDays(7));
         when(fileMetadataService.getById(2L)).thenReturn(file);
         ImMessage message = messageService.sendMessage(10L, serverRequest());
         assertThat(message.getStatus()).isEqualTo("SENT");
+        assertThat(message.getContent()).contains(ServerTime.toIsoString(file.getExpiresAt()));
         assertThat(message.getContent()).contains("report.pdf", "\"fileSize\":5", "\"fileId\":\"2\"", "/api/files/download/2").doesNotContain("attacker", "receiverId");
         verify(messageMapper).insert(any(ImMessage.class));
         verify(messageDeliveryMapper, org.mockito.Mockito.times(3)).insert(any(com.im.common.entity.ImMessageDelivery.class));
@@ -298,6 +302,7 @@ class MessageServiceImplTest {
         arrangeSend("member", 2);
         ImFile image = file(2L, 1L);
         image.setContentType("image/png");
+        image.setExpiresAt(LocalDateTime.now().plusDays(7));
         when(fileMetadataService.getById(2L)).thenReturn(image);
         SendMessageRequest request = new SendMessageRequest();
         request.setConversationId(1L);
@@ -307,7 +312,11 @@ class MessageServiceImplTest {
         ImMessage message = messageService.sendMessage(10L, request);
 
         assertThat(message.getMessageType()).isEqualTo("IMAGE");
+        assertThat(message.getContent()).contains(ServerTime.toIsoString(image.getExpiresAt()));
         verify(messageMapper).insert(any(ImMessage.class));
+        image.setExpiresAt(LocalDateTime.now().minusSeconds(1));
+        assertThatThrownBy(() -> messageService.sendMessage(10L, request))
+                .isInstanceOf(BusinessException.class).extracting("code").isEqualTo(404);
     }
 
     /**

@@ -733,15 +733,16 @@ public class MessageServiceImpl implements MessageService {
                 throw new BusinessException(400, invalidContentMessage);
             }
             ImFile file = fileMetadataService.getById(Long.parseLong(fileIdNode.asText()));
-            if (file == null || !FileMetadataService.STATUS_AVAILABLE.equals(file.getStatus())) {
-                throw new BusinessException(404, "File not found");
-            }
+            requireAvailableMedia(file);
             if (file.getConversationId() == null || !file.getConversationId().equals(request.getConversationId())) {
                 throw new BusinessException(403, "File does not belong to this conversation");
             }
             if (!ImageTypeDetector.isSafeInlineType(file.getContentType())) {
                 throw new BusinessException(415, "Image message must reference an image file");
             }
+            ObjectNode image = (ObjectNode) root;
+            setMediaExpiry(image, file);
+            request.setContent(image.toString());
         } catch (BusinessException e) {
             throw e;
         } catch (Exception e) {
@@ -755,10 +756,7 @@ public class MessageServiceImpl implements MessageService {
             if (!"server".equals(root.path("transferMode").asText())) return false;
             fileMetadataService.assertGroupMember(senderId, request.getConversationId());
             ImFile file = fileMetadataService.getById(Long.parseLong(root.path("fileId").asText()));
-            if (file == null || !FileMetadataService.STATUS_AVAILABLE.equals(file.getStatus())
-                    || file.getExpiresAt() != null && file.getExpiresAt().isBefore(LocalDateTime.now())) {
-                throw new BusinessException(404, "File not found or expired");
-            }
+            requireAvailableMedia(file);
             if (!Objects.equals(file.getConversationId(), request.getConversationId())
                     || !Objects.equals(file.getUploaderId(), senderId)) {
                 throw new BusinessException(403, "File does not belong to this sender and conversation");
@@ -776,12 +774,28 @@ public class MessageServiceImpl implements MessageService {
             content.put("contentType", file.getContentType());
             content.put("sha256", file.getSha256());
             content.put("url", "/api/files/download/" + file.getId());
+            setMediaExpiry(content, file);
             request.setContent(content.toString());
             return true;
         } catch (BusinessException e) {
             throw e;
         } catch (Exception e) {
             throw new BusinessException(400, "Invalid server file message content");
+        }
+    }
+
+    private void requireAvailableMedia(ImFile file) {
+        if (file == null || !FileMetadataService.STATUS_AVAILABLE.equals(file.getStatus())
+                || file.getExpiresAt() != null && !file.getExpiresAt().isAfter(LocalDateTime.now())) {
+            throw new BusinessException(404, "File not found or expired");
+        }
+    }
+
+    private void setMediaExpiry(ObjectNode content, ImFile file) {
+        if (file.getExpiresAt() == null) {
+            content.remove("expiresAt");
+        } else {
+            content.put("expiresAt", ServerTime.toIsoString(file.getExpiresAt()));
         }
     }
 

@@ -28,6 +28,14 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('shared FILE server storage strategy', () => {
+  it('keeps known expired downloads unavailable, including older cards without a deadline', async () => {
+    const store = useServerFileStore()
+    vi.mocked(downloadFileBlob).mockRejectedValueOnce({ response: { status: 410 } })
+    await store.download(message(), '11')
+    expect(store.item(message(), '11').expired).toBe(true)
+    await store.download(message(), '11')
+    expect(downloadFileBlob).toHaveBeenCalledTimes(1)
+  })
   it('uploads once, sends with the original client ID, and completes only on ACK', async () => {
     const chat = useChatStore(), store = useServerFileStore(), initial = message(false)
     chat.addMessage(initial)

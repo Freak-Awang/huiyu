@@ -23,5 +23,5 @@ public class FileVO {
     private String uploaderName; // 上传者昵称
     private LocalDateTime createdAt; // 上传时间
     private Integer downloadCount; // 下载次数
-    private LocalDateTime expiresAt; // 过期时间
+    private String expiresAt; // 带时区的下载截止时间
 }

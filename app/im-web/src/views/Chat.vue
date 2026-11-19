@@ -27,10 +27,10 @@
           @click="openOwnProfile"
         >
           <img
-            v-if="authStore.currentUser?.avatar && !failedAvatars.has(authStore.currentUser.avatar)"
-            :src="authStore.currentUser.avatar"
+            v-if="ownAvatar && !failedAvatars.has(ownAvatar)"
+            :src="ownAvatar"
             class="avatar-img"
-            @error="failedAvatars.add(authStore.currentUser.avatar)"
+            @error="failedAvatars.add(ownAvatar)"
             alt=""
           />
           <span v-else class="avatar-placeholder">
@@ -448,8 +448,14 @@
                     </div>
                   </template>
                   <template v-else-if="msg.messageType === 'IMAGE'">
-                    <img
+                    <div v-if="imageUrlCache.errors.value[imageSource(msg.content).fileId]" class="image-unavailable">
+                      {{ imageUrlCache.errors.value[imageSource(msg.content).fileId] }}
+                      <button v-if="imageUrlCache.errors.value[imageSource(msg.content).fileId] === '图片加载失败'"
+                        type="button" @click="imageUrlCache.retry(imageSource(msg.content).fileId)">重试</button>
+                    </div>
+                    <img v-else
                       :src="getImageUrl(msg.content)"
+                      :title="imageDeadline(msg.content)"
                       class="image-bubble"
                       @click="previewImage = getImageUrl(msg.content)"
                       alt="图片"
@@ -1159,7 +1165,9 @@ import {
 } from '../stores/attachmentDrafts'
 import { useP2pTransferStore } from '../stores/p2pTransfers'
 import { useServerFileStore } from '../stores/serverFiles'
-import { parseServerFileContent } from '../utils/fileTransfer'
+import { downloadDeadline, parseServerFileContent } from '../utils/fileTransfer'
+import { imageSource, readChatImage } from '../utils/chatImages'
+import { attachmentKey, writeLocalAttachment } from '../utils/localAttachments'
 import SettingsDialog from '../components/SettingsDialog.vue'
 import ProfileDialog from '../components/ProfileDialog.vue'
 import AttachmentDraftTray from '../components/AttachmentDraftTray.vue'
@@ -1215,7 +1223,6 @@ import {
   upsertLocalMessage,
 } from '../utils/localMessageStore'
 import {
-  downloadFileBlob,
   getFileUrl,
   uploadConversationImage,
 } from '../api/file'
@@ -1230,7 +1237,7 @@ import {
 } from '../utils/fileDrop'
 import { EmojiComposer, EmojiPicker, EmojiRenderer, emojiToPlainText, clearRecentEmoji, type BuiltinEmoji, type EmojiComposerHandle } from '../features/emoji'
 import { readableSelection } from '../features/emoji/utils/emojiSerializer'
-import { extractFileDownloadId } from '../utils/fileUrl'
+import { archiveAvatars, avatarScope, clearAvatarUrls, localAvatarUrl, saveUploadedAvatar } from '../utils/localAvatars'
 import {
   isPresenceOnline,
   type PresenceStatus,
@@ -1495,10 +1502,13 @@ const typing = useConversationTyping(
 watch(messageText, text => { if (!text.trim()) typing.stop() }, { flush: 'sync' })
 const messageSender = createMessageSender(chatStore.updateMessageStatus, chatStore.setMessageStatus)
 const previewImage = ref('')
-const imageUrlCache = useImageUrlCache(async id => (await downloadFileBlob(id)).data)
-const authenticatedAvatarUrls = ref<Record<string, string>>({})
-const avatarLoadPromises = new Map<string, Promise<string>>()
-let avatarLoadGeneration = 0
+const imageUrlCache = useImageUrlCache(readChatImage)
+const ownAvatar = computed(() => localAvatarUrl(authStore.currentUser?.avatar))
+watch(() => [
+  authStore.currentUser?.avatar || '',
+  ...Object.values(userProfileStore.profiles).map(profile => profile.avatar),
+  ...chatStore.conversations.map(conversation => conversation.avatar),
+], sources => { void archiveAvatars(sources) }, { immediate: true })
 const isSendingMessage = ref(false)
 const isAttachmentDragActive = ref(false)
 const attachmentDragDepth = new DragDepthTracker()
@@ -1696,7 +1706,7 @@ function getResolvedUser(user: UserProfileSnapshot | null | undefined): UserProf
 }
 
 function getUserAvatar(user: UserProfileSnapshot | null | undefined): string {
-  return getResolvedUser(user).avatar || ''
+  return localAvatarUrl(getResolvedUser(user).avatar)
 }
 
 function reconcileDirectoryMembership(profile: UserProfileSnapshot) {
@@ -1727,7 +1737,7 @@ function getConversationName(conv: Conversation): string {
 }
 
 function getConversationAvatar(conv: Conversation): string {
-  if (conv.type === 'GROUP') return getAuthenticatedAvatarUrl(conv.avatar)
+  if (conv.type === 'GROUP') return conv.avatar
   return userProfileStore.getProfile(getConversationPeerId(conv))?.avatar || conv.avatar
 }
 
@@ -1746,7 +1756,7 @@ function getMessageSenderName(message: Message): string {
 }
 
 function getMessageSenderAvatar(message: Message): string {
-  return getMessageSenderProfile(message).avatar || message.senderAvatar
+  return localAvatarUrl(getMessageSenderProfile(message).avatar || message.senderAvatar)
 }
 
 function getMessageSenderSignature(message: Message): string {
@@ -2345,6 +2355,7 @@ async function confirmGroupAvatarUpload() {
   const conv = chatStore.currentConversation
   const file = selectedGroupAvatar.value
   if (!conv || conv.type !== 'GROUP' || !file || !canEditCurrentGroupAvatar.value) return
+  const scope = avatarScope()
   let avatarSaved = false
   groupAvatarSaving.value = true
   groupAvatarProgress.value = 0
@@ -2358,18 +2369,16 @@ async function confirmGroupAvatarUpload() {
         groupAvatarProgress.value = Math.round(progress * 100)
       },
     )
+    if (scope !== avatarScope()) return
     chatStore.upsertConversation(res.data)
     avatarSaved = true
     showGroupAvatarPreview.value = false
     clearGroupAvatarSelection()
-    const avatarFileId = extractFileDownloadId(res.data.avatar)
-    if (avatarFileId) {
-      await loadAuthenticatedAvatar(avatarFileId)
-    }
+    await saveUploadedAvatar(res.data.avatar, file, scope)
     groupAvatarStatus.value = '群头像已更新'
   } catch (err: any) {
     groupAvatarStatus.value = avatarSaved
-      ? '群头像已保存，但新头像加载失败，请稍后刷新重试'
+      ? '群头像已更新，但本机保存失败，请检查本机的可用空间'
       : err?.response?.data?.message || err?.message || '群头像上传失败'
     groupAvatarStatusIsError.value = true
   } finally {
@@ -2787,24 +2796,9 @@ function insertEmoji(emoji: BuiltinEmoji) {
   draftMentions.value = pruneDraftMentions(conversationDrafts.snapshot(chatStore.currentConversation?.conversationId || ''))
 }
 
-// 获取图片 URL：通过认证下载后返回 Blob URL，支持缓存和加载中状态
-function imageSource(content: string): { fileId: string; fallback: string } {
-  if (!content) return { fileId: '', fallback: '' }
-  let fallback = content
-  let fileId = ''
-  try {
-    const parsed = JSON.parse(content)
-    if (parsed && typeof parsed === 'object') {
-      fallback = typeof parsed.url === 'string' ? parsed.url : ''
-      fileId = String(parsed.fileId || '')
-    }
-  } catch {
-    // Existing IMAGE messages are stored as raw URLs.
-  }
-  if (!fileId) {
-    fileId = extractFileDownloadId(fallback)
-  }
-  return { fileId, fallback }
+function imageDeadline(content: string) {
+  const until = downloadDeadline(imageSource(content).expiresAt)
+  return until ? `服务器保留至 ${until}` : undefined
 }
 
 function getImageUrl(content: string): string {
@@ -2815,38 +2809,6 @@ function getImageUrl(content: string): string {
 watch(() => chatStore.currentMessages.filter(msg => msg.messageType === 'IMAGE').map(msg => imageSource(msg.content).fileId).filter(Boolean),
   ids => imageUrlCache.retain(ids), { immediate: true })
 watch(() => authStore.currentUser?.userId, () => imageUrlCache.clear(), { flush: 'sync' })
-
-// 群头像属于受保护的会话文件，普通 <img> 请求不会携带 Bearer Token。
-// 先通过 Axios 认证下载，再使用 Blob URL 展示，并按文件 ID 复用结果。
-function getAuthenticatedAvatarUrl(source: string): string {
-  const fileId = extractFileDownloadId(source)
-  if (!fileId) return source
-  if (!authenticatedAvatarUrls.value[fileId]) {
-    void loadAuthenticatedAvatar(fileId).catch(() => undefined)
-  }
-  return authenticatedAvatarUrls.value[fileId] || ''
-}
-
-function loadAuthenticatedAvatar(fileId: string): Promise<string> {
-  const cached = authenticatedAvatarUrls.value[fileId]
-  if (cached) return Promise.resolve(cached)
-
-  const pending = avatarLoadPromises.get(fileId)
-  if (pending) return pending
-
-  const generation = avatarLoadGeneration
-  const promise = downloadFileBlob(fileId)
-    .then((response) => {
-      if (generation !== avatarLoadGeneration) return ''
-      const blobUrl = URL.createObjectURL(response.data)
-      authenticatedAvatarUrls.value[fileId] = blobUrl
-      return blobUrl
-    })
-    .finally(() => avatarLoadPromises.delete(fileId))
-
-  avatarLoadPromises.set(fileId, promise)
-  return promise
-}
 
 function getP2pInfo(content: string): P2pAttachmentContent | null {
   return parseP2pAttachmentContent(content)
@@ -2903,13 +2865,6 @@ async function handleP2pCardAction(msg: Message, action: TransferAction) {
 // 图片在会话间复用；退出账号或卸载页面时释放，防止跨账号复用。
 function clearAuthenticatedImages() {
   imageUrlCache.clear()
-}
-
-function clearAuthenticatedAvatars() {
-  avatarLoadGeneration += 1
-  Object.values(authenticatedAvatarUrls.value).forEach((url) => URL.revokeObjectURL(url))
-  authenticatedAvatarUrls.value = {}
-  avatarLoadPromises.clear()
 }
 
 function handleLocalCacheCleared() {
@@ -3259,10 +3214,14 @@ async function processAttachmentDraft(
       )
       if (!stillCurrentAccount() || controller.signal.aborted) return false
       const image = response.data
+      const imageBlob = draft.file.slice(0, draft.file.size, image.contentType || draft.file.type)
+      await writeLocalAttachment(attachmentKey(String(user.userId), 'image', image.id), imageBlob).catch(() => undefined)
+      if (!stillCurrentAccount() || controller.signal.aborted) return false
       const imageContent = {
         fileId: image.id,
         url: image.url || getFileUrl(image.id),
         fileName: image.originalName || draft.name,
+        expiresAt: image.expiresAt,
         fileSize: image.size || draft.size,
         contentType: image.contentType || draft.mimeType || 'image/png',
       }
@@ -3843,7 +3802,7 @@ onUnmounted(() => {
   attachmentDraftStore.clearAll()
   serverFileStore.reset()
   clearAuthenticatedImages()
-  clearAuthenticatedAvatars()
+  clearAvatarUrls()
   clearGroupAvatarSelection()
   void p2pTransferStore.dispose(attachmentTaskPersistence.pending())
   wsManager?.disconnect()
@@ -4664,6 +4623,8 @@ watch(
   padding: 0 2px;
 }
 
+.image-unavailable { padding: 12px; color: var(--text-secondary); }
+.image-unavailable button { margin-left: 6px; cursor: pointer; }
 .image-bubble {
   max-width: 240px;
   max-height: 240px;

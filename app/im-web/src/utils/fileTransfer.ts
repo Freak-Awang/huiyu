@@ -11,6 +11,19 @@ export interface ServerFileContent {
   contentType: string
   sha256?: string
   url?: string
+  expiresAt?: string
+}
+
+const deadlineFormat = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'numeric',
+  day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
+
+export function downloadDeadline(expiresAt?: string) {
+  const date = expiresAt && new Date(expiresAt)
+  return date && Number.isFinite(date.getTime()) ? deadlineFormat.format(date) : ''
+}
+
+export function isExpiredDownload(error: unknown) {
+  return (error as { response?: { status?: number } } | null)?.response?.status === 410
 }
 
 export function parseServerFileContent(content: string): ServerFileContent | null {

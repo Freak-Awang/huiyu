@@ -120,6 +120,7 @@ import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import AppIcon from './AppIcon.vue'
 import closeIcon from '../assets/icons/小关闭.svg?raw'
 import { uploadAvatar } from '../api/file'
+import { avatarScope, localAvatarUrl, saveUploadedAvatar } from '../utils/localAvatars'
 import { updateProfile, type UserProfile } from '../api/user'
 import { useAuthStore, type UserInfo } from '../stores/auth'
 import { usePresenceStore } from '../stores/presence'
@@ -159,7 +160,7 @@ const profilePhone = computed(() => profileUser.value.phone?.trim() || '')
 const avatarInitial = computed(() => displayName.value[0] || 'U') // 头像文字回退（首字母）
 const avatarLoadFailed = ref(false) // 头像加载失败标记
 const avatarPreview = computed(() => {
-  const url = avatarObjectUrl.value || profileUser.value.avatar || ''
+  const url = avatarObjectUrl.value || localAvatarUrl(profileUser.value.avatar)
   return url && !avatarLoadFailed.value ? url : ''
 })
 const presenceStatus = computed(() => presenceStore.getStatus(profileUserId.value))
@@ -252,19 +253,27 @@ function onAvatarSelected(event: Event) {
 
 // 保存头像：上传文件并同步当前用户资料
 async function saveAvatar() {
-  if (!isSelf.value || !selectedAvatar.value) return
+  const file = selectedAvatar.value
+  if (!isSelf.value || !file) return
+  const scope = avatarScope()
   saving.value = true
   errorText.value = ''
   statusText.value = ''
   try {
-    const avatarRes = await uploadAvatar(selectedAvatar.value)
+    const avatarRes = await uploadAvatar(file)
+    if (scope !== avatarScope()) return
     authStore.updateCurrentUser({ avatar: avatarRes.data.url })
     const synchronizedUser = authStore.currentUser
     if (synchronizedUser) emit('saved', { ...synchronizedUser })
     selectedAvatar.value = null
     avatarEditing.value = false
-    statusText.value = '头像已更新'
     revokeAvatarObjectUrl()
+    try {
+      await saveUploadedAvatar(avatarRes.data.url, file, scope)
+      statusText.value = '头像已更新'
+    } catch {
+      errorText.value = '头像已更新，但本机保存失败，请检查本机的可用空间'
+    }
   } catch (err: any) {
     errorText.value = err?.response?.data?.message || err?.message || '保存头像失败'
   } finally {

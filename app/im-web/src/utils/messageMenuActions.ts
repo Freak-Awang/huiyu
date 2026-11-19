@@ -1,6 +1,6 @@
-import { downloadFileBlob } from '../api/file'
+import { imageSource, readChatImage } from './chatImages'
+import { isExpiredDownload } from './fileTransfer'
 import type { Message } from '../api/message'
-import { extractFileDownloadId } from './fileUrl'
 import { safeHttpUrl } from '../components/context-menu/builders'
 import { emojiToPlainText } from '../features/emoji/utils/emojiMessage'
 
@@ -12,20 +12,13 @@ export async function copyMessageText(text: string) {
 }
 
 export async function messageImageBlob(message: Message): Promise<Blob> {
-  let url = message.content
-  let fileId = ''
-  try {
-    const data: unknown = JSON.parse(message.content)
-    if (data && typeof data === 'object') {
-      const image = data as { fileId?: unknown; url?: unknown }
-      fileId = typeof image.fileId === 'string' || typeof image.fileId === 'number' ? String(image.fileId) : ''
-      url = typeof image.url === 'string' ? image.url : ''
-    }
-  } catch { /* Older messages contain a raw URL. */ }
-  fileId ||= extractFileDownloadId(url)
+  const { fileId, fallback: url } = imageSource(message.content)
   if (fileId) {
-    if (!/^\d+$/.test(fileId)) throw new Error('图片标识无效')
-    return (await downloadFileBlob(fileId)).data
+    try { return await readChatImage(fileId) }
+    catch (error) {
+      if (isExpiredDownload(error)) throw new Error('图片已过期，请发送方重发')
+      throw error
+    }
   }
   const safe = safeHttpUrl(url)
   if (!safe) throw new Error('图片地址无效或图片已不可用')

@@ -4,6 +4,7 @@
  */
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
+import { preserveReceivedImage } from '../utils/chatImages'
 import {
   getConversation,
   listConversations,
@@ -271,6 +272,7 @@ export const useChatStore = defineStore('chat', () => {
           }
           // Pending delivery does not mean unread: the server owns unread counts.
           mergeHistoricalMessage(msg, false)
+          preserveReceivedImage(msg)
           await upsertLocalMessage(msg, undefined, true)
           if (epoch !== generation) return
           await acknowledgeMessage(msg.messageId)
@@ -401,6 +403,7 @@ export const useChatStore = defineStore('chat', () => {
       (msg.clientMsgId && item.clientMsgId === msg.clientMsgId),
     )
     addMessage(msg)
+    preserveReceivedImage(msg)
     const isOwnMessage = !!currentUserId && msg.senderId === currentUserId
     if (countAsUnread && !isOwnMessage && !duplicate) {
       touchUnread(msg.conversationId)

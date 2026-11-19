@@ -3,6 +3,7 @@ package com.im.server.service;
 import com.im.common.entity.ImConversation;
 import com.im.common.entity.ImConversationMember;
 import com.im.common.exception.BusinessException;
+import com.im.common.util.ServerTime;
 import com.im.server.mapper.*;
 import org.junit.jupiter.api.Test;
 import static org.mockito.Mockito.*;
@@ -10,6 +11,20 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.assertj.core.api.Assertions.*;
 
 class FileMetadataServiceTest {
+    @Test
+    void everyNewUploadHasSevenDaysFromUploadAndReturnsAnUnambiguousDeadline() {
+        FileMapper files = mock(FileMapper.class);
+        var service = new FileMetadataService(files, mock(ConversationMemberMapper.class),
+                mock(UserMapper.class), mock(ConversationMapper.class));
+        var image = service.createAvailableFile("image.png", "files/image.png", 16L,
+                "image/png", 10L, 20L, "hash", "local", "local");
+
+        assertThat(image.getTemporary()).isEqualTo(1);
+        assertThat(image.getExpiresAt()).isEqualTo(image.getCreateTime().plusDays(7));
+        assertThat(service.toFileVO(image).getExpiresAt()).isEqualTo(ServerTime.toIsoString(image.getExpiresAt()));
+        verify(files).insert(image);
+    }
+
     @Test
     void requiresExistingGroupAndCurrentMembershipIncludingForUploaderAndAdmin() {
         ConversationMapper conversations = mock(ConversationMapper.class);

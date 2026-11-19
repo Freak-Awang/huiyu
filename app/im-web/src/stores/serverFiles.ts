@@ -2,7 +2,8 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { downloadFileBlob, getFilePolicy, uploadConversationFile } from '../api/file'
 import { normalizeMessage, type Message } from '../api/message'
-import { parseServerFileContent, formatTransferBytes } from '../utils/fileTransfer'
+import { parseServerFileContent, formatTransferBytes, isExpiredDownload } from '../utils/fileTransfer'
+import { attachmentKey, hasLocalAttachment, readLocalAttachment, writeLocalAttachment } from '../utils/localAttachments'
 import { hashFile } from '../utils/fileHash'
 import type { TransferCenterItem } from '../components/TransferCenter.vue'
 import { useChatStore } from './chat'
@@ -52,7 +53,8 @@ export const useServerFileStore = defineStore('serverFiles', () => {
       const stored = response.data
       const content = JSON.stringify({ transferMode: 'server', fileId: stored.id,
         name: stored.originalName || source.name, fileName: stored.originalName || source.name,
-        fileSize: stored.size ?? source.size, contentType: stored.contentType, sha256: stored.sha256, url: stored.url })
+        fileSize: stored.size ?? source.size, contentType: stored.contentType, sha256: stored.sha256, url: stored.url,
+        expiresAt: stored.expiresAt })
       // Persist upload metadata before sending. Retrying a lost ACK reuses both fileId and clientMsgId.
       const ready = normalizeMessage({ ...current, content, status: 'SENDING' })
       chat.addMessage(ready)
@@ -79,23 +81,30 @@ export const useServerFileStore = defineStore('serverFiles', () => {
     const status = outgoing ? (message.status === 'FAILED' ? upload?.status || 'failed'
       : message.status === 'SENDING' ? 'sending' : 'completed') : local?.status || 'waiting'
     return { transferId: info.fileId || message.clientMsgId || '', conversationId: message.conversationId,
-      storageMode: 'server', messageStatus: message.status, name: info.fileName, kind: 'file',
+      storageMode: 'server', browserDownload: !window.imDesktop?.downloadedFileAction, messageStatus: message.status, name: info.fileName, kind: 'file',
       direction: outgoing ? 'send' : 'receive', status,
       totalBytes: info.fileSize, transferredBytes: outgoing ? upload?.transferredBytes || 0 : local?.transferredBytes || 0,
+      expiresAt: info.expiresAt, expired: local?.status === 'expired' || (!!info.expiresAt && Date.parse(info.expiresAt) <= Date.now()),
       localReady: !!local?.localReady, downloadStatus: local?.status, error: upload?.error || local?.error }
   }
 
   async function restore(messages: Message[], userId: string) {
-    if (!userId || !window.imDesktop?.localFileState) return
+    if (!userId) return
     const epoch = generation
     await Promise.all(messages.map(async message => {
       const info = message.messageType === 'FILE' && parseServerFileContent(message.content)
       if (!info || !info.fileId || restored.has(info.fileId)) return
       restored.add(info.fileId)
       try {
-        const local = await window.imDesktop!.localFileState!(userId, info.fileId)
+        let saved: boolean
+        if (window.imDesktop?.localFileState) {
+          const local = await window.imDesktop.localFileState(userId, info.fileId)
+          saved = local?.sha256 === info.sha256 && local?.size === info.fileSize
+        } else {
+          saved = await hasLocalAttachment(attachmentKey(userId, 'file', info.fileId, info.sha256))
+        }
         if (epoch !== generation || controllers.has(`get:${info.fileId}`)) return
-        if (local?.sha256 === info.sha256 && local?.size === info.fileSize) {
+        if (saved) {
           downloads.value[info.fileId] = { status: 'completed', transferredBytes: info.fileSize, localReady: true }
         }
       } catch { if (epoch === generation) restored.delete(info.fileId) }
@@ -106,6 +115,11 @@ export const useServerFileStore = defineStore('serverFiles', () => {
     const info = parseServerFileContent(message.content)
     if (!info?.fileId || message.status === 'RECALLED' || controllers.has(`get:${info.fileId}`)) return
     const id = info.fileId
+    if (downloads.value[id]?.localReady) return
+    if (downloads.value[id]?.status === 'expired' || (info.expiresAt && Date.parse(info.expiresAt) <= Date.now())) {
+      downloads.value[id] = { status: 'expired', transferredBytes: 0 }
+      return
+    }
     const controller = new AbortController()
     const epoch = generation
     const active = () => epoch === generation && !controller.signal.aborted
@@ -129,6 +143,8 @@ export const useServerFileStore = defineStore('serverFiles', () => {
         if (!active()) return
         await window.imDesktop.saveDownloadedFile(userId, { fileId: id, name: info.fileName, size: info.fileSize, sha256 }, bytes)
       } else {
+        await writeLocalAttachment(attachmentKey(userId, 'file', id, sha256.toLowerCase()), response.data).catch(() => undefined)
+        if (!active()) return
         url = URL.createObjectURL(response.data)
         const anchor = document.createElement('a')
         anchor.href = url; anchor.download = info.fileName; anchor.click()
@@ -137,12 +153,12 @@ export const useServerFileStore = defineStore('serverFiles', () => {
       downloads.value[id] = { status: 'completed', transferredBytes: info.fileSize, localReady: true, url }
     } catch (error) {
       if (epoch !== generation) return
-      downloads.value[id] = { status: controller.signal.aborted ? 'cancelled' : 'failed', transferredBytes: 0,
+      downloads.value[id] = { status: controller.signal.aborted ? 'cancelled' : isExpiredDownload(error) ? 'expired' : 'failed', transferredBytes: 0,
         error: controller.signal.aborted ? undefined : error instanceof Error ? error.message : '下载失败，请重试' }
     } finally { if (epoch === generation) controllers.delete(`get:${id}`) }
   }
 
-  async function localAction(message: Message, userId: string, action: 'open' | 'reveal' | 'saveAs') {
+  async function localAction(message: Message, userId: string, action: 'open' | 'reveal' | 'saveAs'): Promise<void> {
     const info = parseServerFileContent(message.content)
     if (!info?.fileId) return
     const epoch = generation
@@ -150,9 +166,16 @@ export const useServerFileStore = defineStore('serverFiles', () => {
       if (window.imDesktop?.downloadedFileAction) await window.imDesktop.downloadedFileAction(userId, info.fileId, action)
       else {
         const local = downloads.value[info.fileId]
-        if (!local?.url) return download(message, userId)
+        let url = local?.url
+        if (!url) {
+          const blob = await readLocalAttachment(attachmentKey(userId, 'file', info.fileId, info.sha256))
+          if (epoch !== generation) return
+          if (!blob) throw new Error('浏览器内没有副本，请检查下载目录')
+          url = URL.createObjectURL(blob)
+          downloads.value[info.fileId] = { status: 'completed', localReady: true, transferredBytes: blob.size, url }
+        }
         const anchor = document.createElement('a')
-        anchor.href = local.url; anchor.download = info.fileName; anchor.click()
+        anchor.href = url; anchor.download = info.fileName; anchor.click()
       }
     } catch (error) {
       if (epoch !== generation) return

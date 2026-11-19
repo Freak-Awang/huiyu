@@ -31,7 +31,10 @@ export interface TransferCenterItem {
   storageMode?: 'server'
   messageStatus?: string
   localReady?: boolean
+  expiresAt?: string
+  expired?: boolean
   downloadStatus?: string
+  browserDownload?: boolean
   taskId?: string
   transferId: string
   conversationId?: string

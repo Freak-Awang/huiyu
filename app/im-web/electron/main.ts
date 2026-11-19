@@ -28,6 +28,7 @@ import { createWindowModeController, LOGIN_WINDOW_SIZE } from './windowMode.js'
 import { listLocalDrafts, saveLocalDraft } from './localDrafts.js'
 import { registerContextMenuHandlers, safeExternalUrl } from './contextMenu.js'
 import { registerDownloadedFileHandlers } from './downloadedFiles.js'
+import { readAvatar, writeAvatar } from './avatarFiles.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
@@ -515,6 +516,14 @@ const p2pNative = registerP2pHandlers({ assertTrusted: assertMainWindowSender,
   getWindow: () => mainWindow || undefined, getStorageDirectory: getStorageLocation })
 registerContextMenuHandlers(assertMainWindowSender, () => mainWindow)
 registerDownloadedFileHandlers(assertMainWindowSender, getStorageLocation, () => mainWindow)
+ipcMain.handle('avatars:read', (event, key: string) => {
+  assertMainWindowSender(event)
+  return readAvatar(key)
+})
+ipcMain.handle('avatars:write', (event, key: string, bytes: Uint8Array) => {
+  assertMainWindowSender(event)
+  return writeAvatar(key, bytes)
+})
 
 // ==================== 应用生命周期 ====================
 

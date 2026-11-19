@@ -25,6 +25,9 @@
       <span v-if="showProgress && !processing" class="file-bytes">{{ formatTransferBytes(item.transferredBytes) }} / {{ formatTransferBytes(item.totalBytes) }}</span>
     </div>
     <p v-if="showSpeed" class="file-speed">{{ formatTransferBytes(item.speedBytesPerSecond) }}/s<template v-if="remaining"> · 剩余约 {{ remaining }}</template></p>
+    <p v-if="item.storageMode === 'server' && (item.expired || downloadDeadline(item.expiresAt))" class="file-speed">
+      {{ item.expired ? (item.localReady ? '服务器副本已过期，可打开本机文件' : '文件已过期，可请发送方重发') : '可下载至 ' + downloadDeadline(item.expiresAt) }}
+    </p>
     <p v-if="item.error && (transferStatus === 'failed' || transferStatus === 'completed' || item.cleanupPending)" class="file-error" role="status">{{ item.error }}</p>
     <div class="file-actions" @click.stop>
       <button v-for="action in actions" :key="action.value" type="button" :disabled="disabled || busy"
@@ -38,7 +41,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { TransferAction, TransferCenterItem } from './TransferCenter.vue'
-import { fileTransferStatus, fileTypeLabel, formatTransferBytes, transferPercent } from '../utils/fileTransfer'
+import { downloadDeadline, fileTransferStatus, fileTypeLabel, formatTransferBytes, transferPercent } from '../utils/fileTransfer'
 
 const props = defineProps<{ item: TransferCenterItem; disabled?: boolean; busy?: boolean }>()
 const emit = defineEmits<{ action: [action: TransferAction]; details: [] }>()
@@ -82,8 +85,10 @@ const actions = computed<Array<{ value: TransferAction; label: string }>>(() => 
       if (props.item.messageStatus === 'FAILED') return [{ value: 'resume', label: '重新发送' }]
       return props.item.transferId && /^\d+$/.test(props.item.transferId) ? [] : [{ value: 'cancel', label: '取消' }]
     }
+    if (props.item.localReady && props.item.browserDownload) return [{ value: 'saveAs', label: '保存到下载目录' }]
     if (props.item.localReady) return [{ value: 'open', label: '打开' }, { value: 'reveal', label: '定位' }, { value: 'saveAs', label: '另存为' }]
     if (['receiving', 'verifying', 'committing'].includes(props.item.downloadStatus || '')) return [{ value: 'cancel', label: '取消下载' }]
+    if (props.item.expired) return []
     return [{ value: 'resume', label: props.item.downloadStatus === 'failed' ? '重新下载' : '下载' }]
   }
   if (status === 'completed') return [{ value: 'open', label: '打开' }, { value: 'reveal', label: '定位' }]
@@ -93,7 +98,7 @@ const actions = computed<Array<{ value: TransferAction; label: string }>>(() => 
   if (status === 'pending' && props.item.direction === 'receive' && ['waiting', 'pending'].includes(props.item.status)) return [{ value: 'resume', label: '接收' }]
   return [{ value: 'pause', label: '暂停' }, cancel]
 })
-const canOpen = computed(() => transferStatus.value === 'completed' && (props.item.storageMode !== 'server' || props.item.localReady) && !props.disabled && !props.busy)
+const canOpen = computed(() => transferStatus.value === 'completed' && (props.item.storageMode !== 'server' || (props.item.localReady && !props.item.browserDownload)) && !props.disabled && !props.busy)
 function openCard() { if (canOpen.value) emit('action', 'open') }
 </script>
 

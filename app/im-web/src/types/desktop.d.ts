@@ -115,6 +115,8 @@ interface DesktopUpdateState {
 declare global {
   interface Window {
     imDesktop?: {
+      readAvatar?: (key: string) => Promise<{ bytes: Uint8Array<ArrayBuffer>; type: string } | null>
+      writeAvatar?: (key: string, bytes: Uint8Array) => Promise<void>
       localFileState?: (userId: string, fileId: string) => Promise<{ fileId: string; name: string; size: number; sha256: string } | null>
       saveDownloadedFile?: (userId: string, file: { fileId: string; name: string; size: number; sha256: string }, bytes: ArrayBuffer) => Promise<boolean>
       downloadedFileAction?: (userId: string, fileId: string, action: 'open' | 'reveal' | 'saveAs') => Promise<boolean>

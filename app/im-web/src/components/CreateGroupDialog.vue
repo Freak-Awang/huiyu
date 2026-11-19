@@ -164,8 +164,8 @@
             >
               <div class="member-avatar" aria-hidden="true">
                 <img
-                  v-if="member.avatar && !failedAvatars.has(member.avatar)"
-                  :src="member.avatar"
+                  v-if="localAvatarUrl(member.avatar) && !failedAvatars.has(member.avatar)"
+                  :src="localAvatarUrl(member.avatar)"
                   alt=""
                   @error="markAvatarFailed(member.avatar)"
                 />
@@ -233,6 +233,7 @@ import { createConversation, type Conversation } from '../api/conversation'
 import { getDeptTree, type DeptNode } from '../api/dept'
 import { getUsersByDept, type UserProfile } from '../api/user'
 import { useUserProfileStore } from '../stores/userProfiles'
+import { localAvatarUrl } from '../utils/localAvatars'
 
 type Contact = UserProfile & { id?: string | number }
 
@@ -332,7 +333,8 @@ const ContactRows = defineComponent({
         const id = memberId(user)
         const selected = rowProps.selectedIds.includes(id)
         const disabled = !selected && (rowProps.selectionFull || !isActiveContact(user))
-        const avatarVisible = Boolean(user.avatar && !rowProps.failedAvatars.includes(user.avatar))
+        const avatar = localAvatarUrl(user.avatar)
+        const avatarVisible = Boolean(avatar && !rowProps.failedAvatars.includes(user.avatar))
         return h(
           'button',
           {
@@ -349,7 +351,7 @@ const ContactRows = defineComponent({
               : []),
             h('span', { class: 'member-avatar', 'aria-hidden': 'true' }, avatarVisible
               ? [h('img', {
-                  src: user.avatar,
+                  src: avatar,
                   alt: '',
                   onError: () => rowEmit('avatar-error', user.avatar),
                 })]

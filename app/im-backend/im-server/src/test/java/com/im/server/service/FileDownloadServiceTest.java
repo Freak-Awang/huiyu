@@ -67,6 +67,20 @@ class FileDownloadServiceTest {
         assertThat(result).isSameAs(avatar);
     }
 
+    @Test
+    void activeAvatarRelayIsReadableUntilItsDeadlineEvenBeforeTheCleanupJobRuns() {
+        ImFile avatar = availableFile(1L);
+        avatar.setTemporary(1);
+        avatar.setExpiresAt(java.time.LocalDateTime.now().plusDays(1));
+        when(metadataService.getById(1L)).thenReturn(avatar);
+        when(userMapper.selectCount(any())).thenReturn(1L);
+        assertThat(fileDownloadService.getDownloadableFile(null, 1L)).isSameAs(avatar);
+
+        avatar.setExpiresAt(java.time.LocalDateTime.now().minusSeconds(1));
+        assertThatThrownBy(() -> fileDownloadService.getDownloadableFile(null, 1L))
+                .isInstanceOf(BusinessException.class).extracting("code").isEqualTo(410);
+    }
+
     /**
      * 验证匿名用户无法下载无引用者的独立文件，应抛出"无权限"异常。
      */

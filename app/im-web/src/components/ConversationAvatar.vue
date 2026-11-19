@@ -13,6 +13,7 @@
 <script setup lang="ts">
 // 会话头像：根据类型和加载状态解析头像源，支持图片加载失败后回退到文字头像
 import { computed, ref, watch } from 'vue'
+import { localAvatarUrl } from '../utils/localAvatars'
 import {
   defaultGroupAvatar,
   getConversationAvatarFallback,
@@ -43,7 +44,7 @@ watch(() => props.src, () => {
 // 解析最终显示的头像源：自定义 -> 默认群头像 -> 无
 const resolvedSource = computed(() => resolveConversationAvatarSource(
   props.type,
-  props.src,
+  localAvatarUrl(props.src),
   customSourceFailed.value,
   defaultSourceFailed.value,
 ))

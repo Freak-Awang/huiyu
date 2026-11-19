@@ -56,7 +56,7 @@ public class FileDownloadService {
         if (!FileMetadataService.STATUS_AVAILABLE.equals(imFile.getStatus())) {
             throw new BusinessException(410, "File is not available");
         }
-        if (imFile.getExpiresAt() != null && imFile.getExpiresAt().isBefore(LocalDateTime.now())) {
+        if (imFile.getExpiresAt() != null && !imFile.getExpiresAt().isAfter(LocalDateTime.now())) {
             throw new BusinessException(410, "File has expired");
         }
         if (!ImageTypeDetector.isSafeInlineType(imFile.getContentType())) {
@@ -139,11 +139,13 @@ public class FileDownloadService {
     }
 
     private boolean isPublicStandaloneFile(ImFile imFile) {
-        if (imFile.getConversationId() != null || !Integer.valueOf(0).equals(imFile.getTemporary())) {
+        if (imFile.getConversationId() != null) {
             return false;
         }
         String downloadPath = "/api/files/download/" + imFile.getId();
+        // A temporary standalone image is public only as its uploader's current avatar.
         return userMapper.selectCount(new LambdaQueryWrapper<SysUser>()
+                .eq(Integer.valueOf(1).equals(imFile.getTemporary()), SysUser::getId, imFile.getUploaderId())
                 .eq(SysUser::getAvatar, downloadPath)) > 0;
     }
 }
