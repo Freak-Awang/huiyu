@@ -62,11 +62,19 @@ class FixtureSocket {
   static OPEN = 1
   static CLOSED = 3
   readyState = 1
+  opened = false
   onopen: (() => void) | null = null
   onmessage: ((event: MessageEvent<string>) => void) | null = null
   onclose: (() => void) | null = null
   onerror: (() => void) | null = null
-  constructor() { FixtureSocket.current = this; setTimeout(() => this.onopen?.(), 0) }
+  constructor() {
+    FixtureSocket.current = this
+    setTimeout(() => {
+      this.onopen?.()
+      this.opened = true
+      this.receive('PRESENCE_SNAPSHOT', { users: { '1': 'ONLINE', '2': 'ONLINE' }, timestamp: Date.now(), version: 1 })
+    }, 0)
+  }
   receive(cmd: string, data: Record<string, unknown>): void {
     this.onmessage?.(new MessageEvent('message', { data: JSON.stringify({ cmd, data }) }))
   }
@@ -113,7 +121,7 @@ function click(selector: string): void { document.querySelector<HTMLButtonElemen
 function key(key: string, init: KeyboardEventInit = {}): void { editor().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })) }
 Object.assign(window, { emojiChatRegression: {
   async run() {
-    await waitFor(() => packets.some(packet => packet.cmd === 'ONLINE_STATUS'))
+    await waitFor(() => !!FixtureSocket.current?.opened)
     await chat.selectConversation('one'); await settle()
     check(document.querySelectorAll('.message-content .inline-emoji').length === 1, 'production Chat renders received TEXT tokens')
     check(document.querySelector('.mention-self')?.textContent === '@测试用户' && !!document.querySelector('.text-bubble a[href="https://example.test/"]'), 'production Chat preserves mentions and clickable text links')

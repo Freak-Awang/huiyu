@@ -5,6 +5,11 @@ Vue 3、TypeScript、Vite 与 Electron 构建的 ArtTalk 桌面客户端。
 `dist/` 是 Electron 的渲染层产物，仅由 `BrowserWindow` 通过 `file://` 加载，
 不作为独立网页部署。服务端 Nginx 只提供 API、WebSocket 与管理后台入口。
 
+聊天界面启动时必须存在完整的 Electron 桥接；单独在浏览器打开时只显示桌面客户端提示。
+文件和文件夹选择、P2P 文件读取、文件下载、头像归档及剪贴板操作统一使用本机接口。
+聊天图片仍保存在 Electron 渲染层的 IndexedDB 中，保留离线读取能力。
+`npm run dev` 继续用于 Electron 的 Vite 开发页面，管理后台不受此限制。
+
 ## Verification
 
 ```powershell
@@ -12,8 +17,11 @@ npm.cmd run build
 npm.cmd run build:electron
 npm.cmd test
 npm.cmd run verify
+npm.cmd run test:desktop-startup
 npm.cmd run audit:runtime
 ```
+
+`test:desktop-startup` 使用上面构建的 `dist` / `dist-electron`，通过隔离的隐藏窗口检查缺失桥接和正常桌面启动，不访问真实账号或服务器。
 
 ## Build-tool security
 

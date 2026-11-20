@@ -3,18 +3,14 @@
  *
  * 渲染进程侧对 Electron 主进程本地消息存储的封装。
  * 通过 imDesktop preload API 调用主进程的加密消息缓存能力。
- * 所有函数均先检查桌面环境是否可用（canUseLocalMessageStore），浏览器环境静默降级返回空数据。
+ * 待收消息必须成功保存到本机后才能 ACK，缺失桌面桥接时不再静默降级。
  */
 import { normalizeMessage, type Message, type RawMessage } from '../api/message'
+import { getDesktop } from './desktop'
 
 /** 获取当前登录用户ID */
 export function getLocalMessageUserId() {
   return localStorage.getItem('imCurrentUserId') || ''
-}
-
-/** 判断是否可以使用本地消息存储（仅 Electron 桌面端） */
-export function canUseLocalMessageStore() {
-  return typeof window !== 'undefined' && !!window.imDesktop
 }
 
 /** 本地消息缓存统计 */
@@ -30,9 +26,12 @@ export interface LocalMessageStats {
  * @param userId - 用户ID（默认从 localStorage 获取）
  */
 export async function upsertLocalMessage(message: Message, userId = getLocalMessageUserId(), required = false) {
-  if (!canUseLocalMessageStore() || !userId) return
   try {
-    await window.imDesktop!.upsertMessage(userId, message)
+    if (!userId) {
+      if (required) throw new Error('无法确定本机消息所属账号')
+      return
+    }
+    if (!await getDesktop().upsertMessage(userId, message)) throw new Error('本机消息保存失败')
   } catch (error) {
     if (required) throw error
     console.warn('本地加密消息缓存不可用', error)
@@ -53,9 +52,9 @@ export async function listLocalMessages(
   pageSize = 50,
   userId = getLocalMessageUserId(),
 ): Promise<Message[]> {
-  if (!canUseLocalMessageStore() || !userId) return []
+  if (!userId) return []
   try {
-    const records = await window.imDesktop!.listMessages(userId, conversationId, beforeMessageId, pageSize)
+    const records = await getDesktop().listMessages(userId, conversationId, beforeMessageId, pageSize)
     return records.map((item) => normalizeMessage(item as RawMessage))
   } catch (error) {
     console.warn('本地加密消息缓存不可用', error)
@@ -76,9 +75,9 @@ export async function searchLocalMessages(
   limit = 20,
   userId = getLocalMessageUserId(),
 ): Promise<Message[]> {
-  if (!canUseLocalMessageStore() || !userId) return []
+  if (!userId) return []
   try {
-    const records = await window.imDesktop!.searchMessages(userId, conversationId, keyword, limit)
+    const records = await getDesktop().searchMessages(userId, conversationId, keyword, limit)
     return records.map((item) => normalizeMessage(item as RawMessage))
   } catch (error) {
     console.warn('本地加密消息缓存不可用', error)
@@ -92,9 +91,9 @@ export async function searchLocalMessages(
  * @returns 统计信息，不可用时返回 null
  */
 export async function getLocalMessageStats(userId = getLocalMessageUserId()): Promise<LocalMessageStats | null> {
-  if (!canUseLocalMessageStore() || !userId || !window.imDesktop?.getMessageStats) return null
+  if (!userId) return null
   try {
-    return await window.imDesktop.getMessageStats(userId)
+    return await getDesktop().getMessageStats(userId)
   } catch (error) {
     console.warn('本地加密消息缓存不可用', error)
     return null
@@ -107,9 +106,9 @@ export async function getLocalMessageStats(userId = getLocalMessageUserId()): Pr
  * @returns 是否成功清空
  */
 export async function clearLocalMessages(userId = getLocalMessageUserId()): Promise<boolean> {
-  if (!canUseLocalMessageStore() || !userId || !window.imDesktop?.clearMessages) return false
+  if (!userId) return false
   try {
-    return await window.imDesktop.clearMessages(userId)
+    return await getDesktop().clearMessages(userId)
   } catch (error) {
     console.warn('本地加密消息缓存不可用', error)
     return false
@@ -123,11 +122,11 @@ export async function clearLocalConversationMessages(
   conversationId: string,
   userId = getLocalMessageUserId(),
 ): Promise<boolean> {
-  if (!canUseLocalMessageStore() || !userId || !conversationId || !window.imDesktop?.clearConversationMessages) {
+  if (!userId || !conversationId) {
     return false
   }
   try {
-    return await window.imDesktop.clearConversationMessages(userId, conversationId)
+    return await getDesktop().clearConversationMessages(userId, conversationId)
   } catch (error) {
     console.warn('清理会话本地消息缓存失败', error)
     return false

@@ -3,12 +3,11 @@ import { isExpiredDownload } from './fileTransfer'
 import type { Message } from '../api/message'
 import { safeHttpUrl } from '../components/context-menu/builders'
 import { emojiToPlainText } from '../features/emoji/utils/emojiMessage'
+import { getDesktop } from './desktop'
 
 export async function copyMessageText(text: string) {
   text = emojiToPlainText(text)
-  if (window.imDesktop?.copyText) {
-    if (!await window.imDesktop.copyText(text)) throw new Error('复制失败')
-  } else await navigator.clipboard.writeText(text)
+  if (!await getDesktop().copyText(text)) throw new Error('复制失败')
 }
 
 export async function messageImageBlob(message: Message): Promise<Blob> {
@@ -32,24 +31,16 @@ export async function messageImageBlob(message: Message): Promise<Blob> {
 export async function copyMessageImage(message: Message) {
   const blob = await messageImageBlob(message)
   if (blob.size > 20 * 1024 * 1024) throw new Error('复制图片支持最大 20MB')
-  if (window.imDesktop?.copyImage) {
-    if (!await window.imDesktop.copyImage(await blob.arrayBuffer())) throw new Error('复制图片失败')
-    return
-  }
-  // Clipboard image MIME support is browser-dependent; fail explicitly instead of copying a URL.
-  await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })])
+  if (!await getDesktop().copyImage(await blob.arrayBuffer())) throw new Error('复制图片失败')
 }
 
 export async function saveMessageImage(message: Message) {
-  if (!window.imDesktop?.saveImageAs) throw new Error('请使用桌面端另存为图片')
   const blob = await messageImageBlob(message)
-  return window.imDesktop.saveImageAs(await blob.arrayBuffer(), `图片-${message.messageId}`)
+  return getDesktop().saveImageAs(await blob.arrayBuffer(), `图片-${message.messageId}`)
 }
 
 export async function openMessageLink(value: string) {
   const url = safeHttpUrl(value)
   if (!url) throw new Error('仅支持有效的 http/https 链接')
-  if (window.imDesktop) {
-    if (!await window.imDesktop.openExternal(url)) throw new Error('无法打开链接')
-  } else window.open(url, '_blank', 'noopener,noreferrer')
+  if (!await getDesktop().openExternal(url)) throw new Error('无法打开链接')
 }

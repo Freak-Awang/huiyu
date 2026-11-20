@@ -1,6 +1,6 @@
 import { getServerOrigin } from '../config/runtime'
 
-// IDB also works on intranet HTTP deployments and in the packaged Electron renderer.
+// Chat images remain available in the Electron renderer after server expiry.
 function openStore(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open('arttalk-chat-attachments', 1)
@@ -28,10 +28,6 @@ async function useStore<T>(mode: IDBTransactionMode, operation: (store: IDBObjec
 
 export function readLocalAttachment(key: string[]): Promise<Blob | undefined> {
   return useStore('readonly', store => store.get(key))
-}
-
-export async function hasLocalAttachment(key: string[]) {
-  return (await useStore('readonly', store => store.count(key))) > 0
 }
 
 export async function writeLocalAttachment(key: string[], blob: Blob) {

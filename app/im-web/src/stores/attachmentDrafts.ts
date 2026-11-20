@@ -1,22 +1,16 @@
 /**
  * 附件草稿 Store：按会话管理待发送的附件文件（图片/文件），
- * 维护上传状态、进度与中断控制器，不持久化浏览器 File 对象。
+ * 维护上传状态、进度与中断控制器，不持久化渲染层 File 对象。
  */
 import { defineStore } from 'pinia'
 import { markRaw, ref } from 'vue'
 import { DIRECT_UPLOAD_MAX_SIZE } from '../api/file'
-import { P2P_MAX_FOLDER_FILES, P2P_MAX_FOLDER_DIRECTORIES } from '../utils/p2pProtocol'
 
 /** 附件类型：图片、普通文件或文件夹 */
 export type AttachmentDraftKind = 'image' | 'file' | 'folder'
 /** 附件分类方式：由入口明确指定，或根据文件元数据自动识别 */
 export type AttachmentDraftClassification = Exclude<AttachmentDraftKind, 'folder'> | 'auto'
 
-/** 文件夹内文件（path 为相对文件夹根目录的路径） */
-export interface AttachmentFolderFile {
-  path: string
-  file: File
-}
 /** 附件上传状态 */
 export type AttachmentDraftStatus = 'waiting' | 'queued' | 'hashing' | 'uploading' | 'paused' | 'failed'
 
@@ -39,11 +33,8 @@ export interface AttachmentDraft {
   conversationId: string
   /** 附件类型 */
   kind: AttachmentDraftKind
-  /** 浏览器 File 对象（使用 markRaw 避免响应式包装）；folder 类型为占位空文件，实际内容见 folderFiles */
+  /** 图片和群聊文件使用 File；原生文件源使用占位 File，内容由主进程读取。 */
   file: File
-  /** 文件夹内容（仅 folder 类型存在） */
-  folderFiles?: AttachmentFolderFile[]
-  folderDirectories?: string[]
   nativeSource?: NativeAttachmentSource
   submitted?: boolean
   /** 文件名 */
@@ -120,12 +111,9 @@ function fingerprint(file: File) {
   return `${file.name}:${file.size}:${file.lastModified}`
 }
 
-/** Native sources use their opaque identity; browser folder fallback compares the complete entry list. */
+/** Native sources use their opaque identity; uploaded files use their metadata. */
 function draftFingerprint(draft: AttachmentDraft) {
   if (draft.nativeSource) return `native:${draft.nativeSource.sourceId}`
-  if (draft.kind === 'folder') {
-    return `folder:${draft.name}:${JSON.stringify(draft.folderFiles?.map(({ path, file }) => [path, fingerprint(file)]))}:${JSON.stringify(draft.folderDirectories || [])}`
-  }
   return fingerprint(draft.file)
 }
 
@@ -212,70 +200,6 @@ export const useAttachmentDraftStore = defineStore('attachmentDrafts', () => {
       draftsByConversation.value[conversationId] = [...current, ...added]
     }
     return { added, duplicateCount, errors }
-  }
-
-  /**
-   * 向指定会话添加文件夹附件（作为整体草稿，内部文件保留相对路径）。
-   * 保留空文件与空目录，任一条目超限时整项拒绝。
-   * @param conversationId 会话 ID
-   * @param folder 文件夹（名称 + 带相对路径的文件列表）
-   * @returns 添加结果（成功列表、重复数、错误列表）
-   */
-  function addFolder(
-    conversationId: string,
-    folder: { name: string; files: AttachmentFolderFile[]; directories?: string[] },
-  ): AddAttachmentResult {
-    const current = draftsFor(conversationId)
-    const fingerprints = new Set(current.map(draftFingerprint))
-    const errors: string[] = []
-    const name = folder.name || 'folder'
-
-    if (folder.files.length > P2P_MAX_FOLDER_FILES) {
-      return {
-        added: [],
-        duplicateCount: 0,
-        errors: [`${name}：文件数量不能超过 ${P2P_MAX_FOLDER_FILES.toLocaleString()}`],
-      }
-    }
-
-    for (const { path, file } of folder.files) {
-      if (!Number.isSafeInteger(file.size) || file.size < 0) {
-        errors.push(`${path}：文件大小无效`)
-      }
-    }
-    if ((folder.directories?.length || 0) > P2P_MAX_FOLDER_DIRECTORIES) errors.push(`${name}：目录数量不能超过 ${P2P_MAX_FOLDER_DIRECTORIES.toLocaleString()}`)
-    if (errors.length) {
-      return { added: [], duplicateCount: 0, errors }
-    }
-
-    const totalSize = folder.files.reduce((sum, { file }) => sum + file.size, 0)
-    if (!Number.isSafeInteger(totalSize)) {
-      return {
-        added: [],
-        duplicateCount: 0,
-        errors: [`${name}：总大小超出可精确表示的范围`],
-      }
-    }
-    const probe: AttachmentDraft = {
-      id: '',
-      conversationId,
-      kind: 'folder',
-      file: markRaw(new File([], name)),
-      folderFiles: folder.files.map(({ path, file }) => ({ path, file: markRaw(file) })),
-      folderDirectories: [...(folder.directories || [])],
-      name,
-      size: totalSize,
-      mimeType: '',
-      lastModified: Date.now(),
-      status: 'waiting',
-      progress: 0,
-    }
-    if (fingerprints.has(draftFingerprint(probe))) {
-      return { added: [], duplicateCount: 1, errors }
-    }
-    probe.id = createDraftId()
-    draftsByConversation.value[conversationId] = [...current, probe]
-    return { added: [probe], duplicateCount: 0, errors }
   }
 
   function addNativeSources(conversationId: string, sources: NativeAttachmentSource[]): AddAttachmentResult {
@@ -372,7 +296,6 @@ export const useAttachmentDraftStore = defineStore('attachmentDrafts', () => {
     draftsByConversation,
     draftsFor,
     addFiles,
-    addFolder,
     addNativeSources,
     restoreNativeDraft,
     updateDraft,

@@ -172,7 +172,7 @@
                   <button
                     type="button"
                     class="text-button"
-                    :disabled="!canUseStorageLocation || changingStorageLocation"
+                    :disabled="changingStorageLocation"
                     @click="changeStorageLocation"
                   >
                     {{ changingStorageLocation ? '更改中' : '更改' }}
@@ -180,7 +180,7 @@
                   <button
                     type="button"
                     class="secondary-button compact-button"
-                    :disabled="!canUseStorageLocation || !storageLocation"
+                    :disabled="!storageLocation"
                     @click="openStorageLocation"
                   >
                     打开文件夹
@@ -189,7 +189,6 @@
               </div>
             </div>
             <p v-if="storageLocationError" class="inline-error">{{ storageLocationError }}</p>
-            <p v-else-if="!canUseStorageLocation" class="page-note">浏览器模式下无法更改本机文件存储位置。</p>
           </section>
 
           <section v-else class="settings-page">
@@ -198,7 +197,7 @@
               <div>
                 <h3>ArtTalk</h3>
                 <p>简洁、安全的团队即时通讯工具</p>
-                <span>当前版本 {{ appVersion || '浏览器版' }}</span>
+                <span>当前版本 {{ appVersion || (appVersionLoaded ? '版本读取失败' : '正在读取…') }}</span>
               </div>
             </div>
             <div v-if="updateStore.supported" class="about-update">
@@ -268,7 +267,6 @@
                 <button type="button" class="secondary-button compact-button" @click="clearRecentCache">清理</button>
               </div>
             </div>
-            <p v-if="!canManageLocalMessages" class="page-note">浏览器模式下没有 Electron 本地消息缓存。</p>
           </div>
         </section>
       </div>
@@ -277,6 +275,7 @@
 </template>
 
 <script setup lang="ts">
+import { getDesktop } from '../utils/desktop'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import appLogo from '../assets/linghui-im logo.png'
 import { localAvatarUrl } from '../utils/localAvatars'
@@ -311,6 +310,7 @@ const updateStore = useUpdateStore()
 const updateFeedback = ref('')
 const activeSection = ref<SectionKey>('account')
 const appVersion = ref('')
+const appVersionLoaded = ref(false)
 const storageStats = ref<LocalMessageStats | null>(null)
 const storageStatsLoaded = ref(false)
 const storageLocation = ref('')
@@ -378,19 +378,14 @@ const activeMeta = computed(() => sections.find((item) => item.key === activeSec
 const displayName = computed(() => authStore.currentUser?.nickname || authStore.currentUser?.username || 'ArtTalk 用户')
 const ownAvatar = computed(() => localAvatarUrl(authStore.currentUser?.avatar))
 const avatarText = computed(() => displayName.value.slice(0, 1).toUpperCase())
-const canManageLocalMessages = computed(() => !!window.imDesktop?.getMessageStats && !!authStore.currentUser?.userId)
-const canUseStorageLocation = computed(() => (
-  !!window.imDesktop?.getStorageLocation
-  && !!window.imDesktop?.chooseStorageLocation
-  && !!window.imDesktop?.openStorageLocation
-))
+const canManageLocalMessages = computed(() => !!authStore.currentUser?.userId)
 const storageLocationText = computed(() => {
   if (storageLocation.value) return storageLocation.value
-  return canUseStorageLocation.value ? '正在读取...' : '浏览器模式'
+  return storageLocationError.value ? '读取失败' : '正在读取...'
 })
 const storageSummaryText = computed(() => {
   if (!storageStatsLoaded.value) return '正在统计本机数据'
-  if (!storageStats.value) return '桌面客户端中可查看本机缓存占用'
+  if (!storageStats.value) return '本机缓存统计读取失败'
   return `已使用 ${formatSize(storageStats.value.cacheSize)}，共 ${storageStats.value.messageCount} 条缓存消息`
 })
 onMounted(() => {
@@ -415,9 +410,11 @@ function handleWindowKeydown(event: KeyboardEvent) {
 
 async function loadAppVersion() {
   try {
-    appVersion.value = await window.imDesktop?.getVersion?.() || ''
+    appVersion.value = await getDesktop().getVersion()
   } catch {
     appVersion.value = ''
+  } finally {
+    appVersionLoaded.value = true
   }
 }
 
@@ -464,21 +461,20 @@ async function loadStorageStats() {
 }
 
 async function loadStorageLocation() {
-  if (!window.imDesktop?.getStorageLocation) return
   storageLocationError.value = ''
   try {
-    storageLocation.value = await window.imDesktop.getStorageLocation()
+    storageLocation.value = await getDesktop().getStorageLocation()
   } catch (err) {
     storageLocationError.value = errorMessage(err, '读取存储位置失败')
   }
 }
 
 async function changeStorageLocation() {
-  if (!window.imDesktop?.chooseStorageLocation || changingStorageLocation.value) return
+  if (changingStorageLocation.value) return
   changingStorageLocation.value = true
   storageLocationError.value = ''
   try {
-    const result = await window.imDesktop.chooseStorageLocation()
+    const result = await getDesktop().chooseStorageLocation()
     if (!result.canceled && result.path) {
       storageLocation.value = result.path
       flashStatus('存储位置已更改')
@@ -491,10 +487,9 @@ async function changeStorageLocation() {
 }
 
 async function openStorageLocation() {
-  if (!window.imDesktop?.openStorageLocation) return
   storageLocationError.value = ''
   try {
-    const result = await window.imDesktop.openStorageLocation()
+    const result = await getDesktop().openStorageLocation()
     if (!result.success) storageLocationError.value = result.error || '打开存储位置失败'
   } catch (err) {
     storageLocationError.value = errorMessage(err, '打开存储位置失败')

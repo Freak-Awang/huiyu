@@ -411,29 +411,3 @@ export function recallMessage(messageId: string) {
     data: normalizeMessage(res.data),
   }))
 }
-
-/**
- * 在会话中搜索消息。
- * 调用 GET /api/messages/:convId/search
- * @param convId 会话 ID
- * @param keyword 搜索关键词
- * @param pageSize 每页数量，默认 20
- * @returns 匹配的消息分页结果
- */
-export function searchMessages(convId: string, keyword: string, pageSize = 20) {
-  return http.get<RawMessagePage>(`/api/messages/${convId}/search`, {
-    params: { keyword, pageSize },
-  }).then((res) => {
-    const page = res.data || {}
-    const records = page.records || page.data || []
-    return {
-      ...res,
-      data: {
-        records: records.map(normalizeMessage),
-        total: page.total || 0,
-        page: page.page || 1,
-        pageSize: page.pageSize || pageSize,
-      } satisfies MessagePage,
-    }
-  })
-}

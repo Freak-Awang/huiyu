@@ -74,7 +74,7 @@ http.defaults.adapter = async config => {
     data = { records: [...page(id, config.params?.beforeMessageId)].reverse() }
   } else if (url.startsWith('/api/files/download/')) {
     await imageGates.get(url.split('/').at(-1)!)?.promise
-    data = /\/\d+$/.test(url) ? new Blob(['abc']) : new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="280" height="420"><rect width="280" height="420" fill="steelblue"/></svg>'], { type: 'image/svg+xml' })
+    data = url.endsWith('/7') ? new Blob(['abc']) : new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="280" height="420"><rect width="280" height="420" fill="steelblue"/></svg>'], { type: 'image/svg+xml' })
   } else if (url.includes('/p2p/')) data = []
   else if (!url.startsWith('/api/messages/ack/') && !url.startsWith('/api/messages/read/') && url !== '/api/auth/logout') {
     throw new Error(`Unexpected fixture request: ${url}`)
@@ -211,11 +211,11 @@ async function run() {
   check(Math.abs(area().scrollTop - beforeSave) <= 2, 'A late message persistence/ACK cannot undo upward scrolling')
 
   await select('one')
-  const firstImage = await imageMessage('first-image')
+  const firstImage = await imageMessage('801')
   firstImage.gate.resolve()
   await until(() => !!firstImage.element()?.naturalHeight, 'image decode')
   check(bottom(), 'Delayed image decoding retains the true bottom')
-  const secondImage = await imageMessage('second-image')
+  const secondImage = await imageMessage('802')
   await readHistory()
   const beforeImage = area().scrollTop
   secondImage.gate.resolve()
@@ -223,7 +223,7 @@ async function run() {
   check(Math.abs(area().scrollTop - beforeImage) <= 2 && !bottom(), 'Delayed image decoding never pulls a reader away from history')
 
   const cachedImageUrl = secondImage.element().src
-  const imageRequests = apiCalls.filter(url => url === '/api/files/download/second-image').length
+  const imageRequests = apiCalls.filter(url => url === '/api/files/download/802').length
   const cachedCount = chat.currentMessages.length
   await select('group')
   await readHistory(150)
@@ -240,7 +240,7 @@ async function run() {
   check(painted.bottom && painted.count >= cachedCount, 'Cached conversation is positioned at the bottom before its first paint without a blank disk-cache replacement')
   check(painted.image === cachedImageUrl, 'Switching conversations preserves the loaded image URL in the first painted frame')
   await frames()
-  check(apiCalls.filter(url => url === '/api/files/download/second-image').length === imageRequests, 'Switching back does not download authenticated images again')
+  check(apiCalls.filter(url => url === '/api/files/download/802').length === imageRequests, 'Switching back does not download authenticated images again')
   revalidation.resolve(); messageGates.delete('one'); window.imDesktop!.listMessages = diskRead
   await frames()
 

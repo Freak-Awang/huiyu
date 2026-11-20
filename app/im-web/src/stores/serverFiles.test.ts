@@ -3,7 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 vi.mock('../api/index', () => ({ default: {} }))
 vi.mock('../api/file', () => ({ getFilePolicy: vi.fn(), uploadConversationFile: vi.fn(), downloadFileBlob: vi.fn() }))
 vi.mock('../utils/fileHash', () => ({ hashFile: vi.fn() }))
-vi.mock('../utils/localMessageStore', () => ({ canUseLocalMessageStore: () => false, upsertLocalMessage: vi.fn(), listLocalMessages: vi.fn() }))
+vi.mock('../utils/localMessageStore', () => ({ upsertLocalMessage: vi.fn(), listLocalMessages: vi.fn() }))
 import { downloadFileBlob, getFilePolicy, uploadConversationFile } from '../api/file'
 import { normalizeMessage } from '../api/message'
 import { parseServerFileContent } from '../utils/fileTransfer'
@@ -146,4 +146,18 @@ describe('shared FILE server storage strategy', () => {
     await store.download(message(), '11')
     expect(store.item(message(), '11').localReady).toBe(true)
   })
+})
+
+it('reports a failed native save without marking the file locally ready', async () => {
+  vi.mocked(window.imDesktop!.saveDownloadedFile!).mockResolvedValue(false)
+  const store = useServerFileStore()
+  await store.download(message(), '11')
+  expect(store.item(message(), '11')).toMatchObject({ status: 'failed', localReady: false })
+})
+
+it('does not fall back to browser downloads when the native bridge is absent', async () => {
+  vi.stubGlobal('window', {})
+  const store = useServerFileStore()
+  await store.download(message(), '11')
+  expect(store.item(message(), '11')).toMatchObject({ status: 'failed', localReady: false })
 })

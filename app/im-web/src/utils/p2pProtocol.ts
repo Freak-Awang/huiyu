@@ -1,5 +1,3 @@
-import { hashFile } from './fileHash'
-
 export const P2P_PROTOCOL_VERSION = 2 as const
 export const P2P_CHUNK_SIZE = 64 * 1024
 export const P2P_ACK_WINDOW = 4 * 1024 * 1024
@@ -51,7 +49,6 @@ export interface P2pAttachmentContent {
 
 export interface P2pSourceFile {
   entry: P2pManifestEntry
-  file?: File
 }
 
 export interface PreparedP2pSource {
@@ -115,105 +112,6 @@ function manifestPayload(manifest: Omit<P2pManifest, 'manifestSha256'>) {
 export async function verifyP2pManifest(manifest: P2pManifest) {
   const { manifestSha256: _hash, ...payload } = manifest
   return await sha256Text(manifestPayload(payload)) === manifest.manifestSha256
-}
-
-async function finishManifest(
-  kind: 'file' | 'folder',
-  name: string,
-  files: P2pSourceFile[],
-  directories: string[] = [],
-): Promise<PreparedP2pSource> {
-  const totalSize = files.reduce((sum, item) => sum + item.entry.size, 0)
-  const base: Omit<P2pManifest, 'manifestSha256'> = {
-    version: P2P_PROTOCOL_VERSION,
-    kind,
-    name,
-    totalSize,
-    fileCount: files.length,
-    directories,
-    files: files.map((item) => item.entry),
-  }
-  const manifest: P2pManifest = {
-    ...base,
-    manifestSha256: await sha256Text(manifestPayload(base)),
-  }
-  return { manifest, files }
-}
-
-export async function prepareP2pFile(
-  file: File,
-  onProgress?: (progress: number) => void,
-  signal?: AbortSignal,
-) {
-  if (!Number.isSafeInteger(file.size) || file.size < 0) {
-    throw new Error('文件大小无效')
-  }
-  const sha256 = await hashFile(file, onProgress, signal)
-  const entry: P2pManifestEntry = {
-    index: 0,
-    path: file.name || 'file',
-    name: file.name || 'file',
-    size: file.size,
-    contentType: file.type || 'application/octet-stream',
-    sha256,
-  }
-  return finishManifest('file', entry.name, [{ entry, file }])
-}
-
-export async function prepareP2pFolder(
-  folderName: string,
-  input: Array<{ path: string; file: File }>,
-  onProgress?: (progress: number) => void,
-  signal?: AbortSignal,
-  directoryPaths: string[] = [],
-) {
-  if (input.length > P2P_MAX_FOLDER_FILES) {
-    throw new Error(`文件夹文件数不能超过 ${P2P_MAX_FOLDER_FILES}`)
-  }
-  const normalized = input.map(({ path, file }) => ({
-    path: normalizeP2pRelativePath(path, folderName),
-    file,
-  })).sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0)
-  const paths = new Set<string>()
-  let totalSize = 0
-  for (const item of normalized) {
-    if (!Number.isSafeInteger(item.file.size) || item.file.size < 0) {
-      throw new Error(`${item.path} 文件大小无效`)
-    }
-    totalSize += item.file.size
-    if (!Number.isSafeInteger(totalSize)) throw new Error('文件夹总大小超出可精确表示的范围')
-  }
-  let hashedBytes = 0
-  const files: P2pSourceFile[] = []
-  for (const [index, item] of normalized.entries()) {
-    if (paths.has(item.path.toLowerCase())) throw new Error(`文件夹包含重复路径：${item.path}`)
-    paths.add(item.path.toLowerCase())
-    const sha256 = await hashFile(item.file, (progress) => {
-      onProgress?.(totalSize ? (hashedBytes + item.file.size * progress) / totalSize : 0)
-    }, signal)
-    hashedBytes += item.file.size
-    files.push({
-      file: item.file,
-      entry: {
-        index,
-        path: item.path,
-        name: item.file.name || item.path.split('/').pop() || 'file',
-        size: item.file.size,
-        contentType: item.file.type || 'application/octet-stream',
-        sha256,
-      },
-    })
-  }
-  onProgress?.(1)
-  const directories = new Set(directoryPaths.map((path) => normalizeP2pRelativePath(path, folderName)))
-  for (const item of normalized) {
-    const parts = item.path.split('/')
-    for (let index = 1; index < parts.length; index++) directories.add(parts.slice(0, index).join('/'))
-  }
-  if (directories.size > P2P_MAX_FOLDER_DIRECTORIES) throw new Error('文件夹目录数超过 10000')
-  const prepared = await finishManifest('folder', folderName || 'folder', files, [...directories].sort())
-  validateP2pManifestStructure(prepared.manifest)
-  return prepared
 }
 
 export function p2pOfferSummary(source: PreparedP2pSource) {

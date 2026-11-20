@@ -11,12 +11,14 @@ let generation = 0
 
 export function avatarScope() {
   const user = localStorage.getItem('imCurrentUserId')
-  return user ? JSON.stringify([getServerOrigin() || window.location.origin, user]) : ''
+  const origin = getServerOrigin()
+  return user && origin ? JSON.stringify([origin, user]) : ''
 }
 
 function versionId(source: string) {
   if (!source || !source.includes('/api/files/download/')) return ''
-  const origin = getServerOrigin() || window.location.origin
+  const origin = getServerOrigin()
+  if (!origin) return ''
   try {
     const url = new URL(source, origin)
     return url.origin === origin ? /^\/api\/files\/download\/(\d+)$/.exec(url.pathname)?.[1] || '' : ''
@@ -40,7 +42,7 @@ function getImage(scope: string, id: string): Promise<Blob> {
     if (!(data instanceof Blob) || !data.size || !/^image\/(png|jpeg|webp|gif)$/.test(data.type)) {
       throw new Error('头像图片无效')
     }
-    // Storage may be full or unavailable in a private window. Keep the current session usable.
+    // Local storage may be full or unavailable. Keep the current session usable.
     try {
       await writeAvatar(key, data)
       if (epoch === generation) archived.add(key)

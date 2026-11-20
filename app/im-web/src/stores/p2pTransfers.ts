@@ -1,3 +1,4 @@
+import { getDesktop } from '../utils/desktop'
 import { defineStore } from 'pinia'
 import { computed, markRaw, ref } from 'vue'
 import type { AttachmentDraft } from './attachmentDrafts'
@@ -13,8 +14,6 @@ import {
   encodeP2pDataFrame,
   normalizeP2pRelativePath,
   p2pOfferSummary,
-  prepareP2pFile,
-  prepareP2pFolder,
   splitP2pManifest,
   verifyP2pManifest,
   validateP2pManifestStructure,
@@ -487,22 +486,18 @@ export const useP2pTransferStore = defineStore('p2pTransfers', () => {
     if (!pending || pending.conversationId !== conversationId) {
       const epoch = accountEpoch
       let prepared: PreparedP2pSource
-      if (draft.nativeSource && window.imDesktop?.prepareP2pSource) {
-        const sourceId = draft.nativeSource.sourceId
-        const remove = window.imDesktop.onP2pSourceProgress?.((event) => {
-          if (event.sourceId === sourceId) onHashProgress?.(event.progress)
-        })
-        const abort = () => { void window.imDesktop?.cancelP2pSourcePreparation?.(sourceId) }
-        signal?.addEventListener('abort', abort, { once: true })
-        try {
-          const result = await window.imDesktop.prepareP2pSource(sourceId)
-          prepared = { sourceId, manifest: result.manifest as P2pManifest, files: result.manifest.files.map((entry) => ({ entry })) }
-        } finally { remove?.(); signal?.removeEventListener('abort', abort) }
-      } else {
-        prepared = draft.kind === 'folder'
-          ? await prepareP2pFolder(draft.name, draft.folderFiles || [], onHashProgress, signal, draft.folderDirectories)
-          : await prepareP2pFile(draft.file!, onHashProgress, signal)
-      }
+      if (!draft.nativeSource) throw new Error('文件来源已失效，请重新选择原文件')
+      const sourceId = draft.nativeSource.sourceId
+      const desktop = getDesktop()
+      const remove = desktop.onP2pSourceProgress?.((event) => {
+        if (event.sourceId === sourceId) onHashProgress?.(event.progress)
+      })
+      const abort = () => { void desktop.cancelP2pSourcePreparation?.(sourceId) }
+      signal?.addEventListener('abort', abort, { once: true })
+      try {
+        const result = await desktop.prepareP2pSource(sourceId)
+        prepared = { sourceId, manifest: result.manifest as P2pManifest, files: result.manifest.files.map((entry) => ({ entry })) }
+      } finally { remove?.(); signal?.removeEventListener('abort', abort) }
       if (epoch !== accountEpoch) throw new Error('账号已切换，附件已停止')
       if (signal?.aborted) throw new DOMException('发送已暂停', 'AbortError')
       pending = markRaw({ conversationId, clientMsgId: `p2p-draft-${draft.id}`, source: prepared })
@@ -1099,7 +1094,7 @@ export const useP2pTransferStore = defineStore('p2pTransfers', () => {
     runtime.sending = true
     try {
       for (const sourceFile of record.source.files) {
-        const { entry, file } = sourceFile
+        const { entry } = sourceFile
         const requestedOffset = Number(rawOffsets[entry.index] || 0)
         let offset = Number.isSafeInteger(requestedOffset)
           ? Math.max(0, Math.min(entry.size, requestedOffset))
@@ -1113,9 +1108,8 @@ export const useP2pTransferStore = defineStore('p2pTransfers', () => {
             await wait(20)
           }
           const next = Math.min(entry.size, offset + P2P_CHUNK_SIZE)
-          const payload = record.source.sourceId && window.imDesktop?.readP2pSourceChunk
-            ? await window.imDesktop.readP2pSourceChunk(record.source.sourceId, entry.index, offset, next - offset)
-            : await file!.slice(offset, next).arrayBuffer()
+          if (!record.source.sourceId) throw new Error('文件来源已失效，请重新选择原文件')
+          const payload = await getDesktop().readP2pSourceChunk(record.source.sourceId, entry.index, offset, next - offset)
           if (!isCurrent(runtime)) return
           channel.send(encodeP2pDataFrame(entry.index, offset, payload))
           runtime.lastProgressAt = Date.now()

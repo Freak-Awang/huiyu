@@ -1,4 +1,4 @@
-<!-- Electron 无边框窗口标题栏：浏览器环境不渲染，桌面端提供拖动和原生窗口控制。 -->
+<!-- Electron 无边框窗口标题栏：提供拖动和原生窗口控制。 -->
 <template>
   <div
     v-if="windowControls"

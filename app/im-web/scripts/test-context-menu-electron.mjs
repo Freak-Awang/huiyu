@@ -16,7 +16,13 @@ app.whenReady().then(async () => {
   await writeFile(`${output}/menu-light.png`, (await window.webContents.capturePage()).toPNG())
   await window.webContents.executeJavaScript('window.menuRegression.screenshot(true)')
   await writeFile(`${output}/menu-dark.png`, (await window.webContents.capturePage()).toPNG())
+  // The product dismisses menus on resize. Wait for that event before reopening one.
+  await window.webContents.executeJavaScript(`window.menuResizeSettled = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Resize event missing')), 5000)
+    addEventListener('resize', () => { clearTimeout(timer); requestAnimationFrame(() => resolve(true)) }, { once: true })
+  }); void 0`)
   window.setContentSize(320, 360)
+  await window.webContents.executeJavaScript('window.menuResizeSettled')
   await window.webContents.executeJavaScript('window.menuRegression.screenshot(false)')
   const bounds = await window.webContents.executeJavaScript(`(() => { const rect = document.querySelector('[role=menu]').getBoundingClientRect(); return rect.left >= 5 && rect.top >= 5 && rect.right <= innerWidth - 5 && rect.bottom <= innerHeight - 5 })()`)
   if (!bounds) throw new Error('Small-window menu exceeded viewport')

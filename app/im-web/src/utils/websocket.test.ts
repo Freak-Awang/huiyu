@@ -73,6 +73,8 @@ describe('WebSocketManager request protocol', () => {
     expect(store.phase).toBe('ready')
     expect(store.getLabel('1')).toBe('离线')
     expect(second.url).toContain('presenceProtocol=2')
+    expect(new URL(first.url).searchParams.get('deviceType')).toBe('desktop')
+    expect(new URL(second.url).searchParams.get('deviceType')).toBe('desktop')
     expect(first.sent.concat(second.sent).some(payload => payload.includes('ONLINE_STATUS'))).toBe(false)
     manager.disconnect(); unbind()
   })

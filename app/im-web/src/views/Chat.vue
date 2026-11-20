@@ -607,7 +607,7 @@
                   :tabindex="isSendingMessage ? -1 : 0"
                   @keydown.enter.prevent="activateFileLabel"
                   @keydown.space.prevent="activateFileLabel"
-                  @click.capture="guardP2pPicker"
+                  @click.capture="guardP2pPicker($event, 'file')"
                 >
                   <AppIcon :svg="fileIcon" />
                   <input type="file" multiple hidden :disabled="isSendingMessage" @change="onSendFile" />
@@ -621,12 +621,11 @@
                   :tabindex="isSendingMessage ? -1 : 0"
                   @keydown.enter.prevent="activateFileLabel"
                   @keydown.space.prevent="activateFileLabel"
-                  @click.capture="guardP2pPicker"
+                  @click.capture="guardP2pPicker($event, 'folder')"
                 >
                   <svg class="tool-folder-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
                     <path d="M3.5 6.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2V17.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
                   </svg>
-                  <input type="file" webkitdirectory directory multiple hidden :disabled="isSendingMessage" @change="onSendFolder" />
                 </label>
                 <button
                   class="tool-btn"
@@ -1143,6 +1142,7 @@
 </template>
 
 <script setup lang="ts">
+import { getDesktop } from '../utils/desktop'
 // 聊天主界面：管理会话列表、通讯录、消息收发、附件上传、内置 Emoji、@提及、WebSocket 通信、在线状态等核心功能
 
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
@@ -1212,12 +1212,10 @@ import {
   MESSAGE_MENTION_ALL_ID,
   normalizeMessage,
   recallMessage,
-  searchMessages as searchServerMessages,
   type Message,
   type MessageMention,
 } from '../api/message'
 import {
-  canUseLocalMessageStore,
   clearLocalConversationMessages,
   searchLocalMessages,
   upsertLocalMessage,
@@ -1230,10 +1228,8 @@ import { parseP2pAttachmentContent, type P2pAttachmentContent } from '../utils/p
 import { createAttachmentQueue, createAttachmentTaskPersistence } from '../utils/attachmentQueue'
 import {
   DragDepthTracker,
-  collectDroppedItems,
   droppedDirectoryNames,
   hasFileDragPayload,
-  type DroppedFolder,
 } from '../utils/fileDrop'
 import { EmojiComposer, EmojiPicker, EmojiRenderer, emojiToPlainText, clearRecentEmoji, type BuiltinEmoji, type EmojiComposerHandle } from '../features/emoji'
 import { readableSelection } from '../features/emoji/utils/emojiSerializer'
@@ -1554,7 +1550,7 @@ const transferCenterItems = computed<TransferCenterItem[]>(() => {
       taskId: draft.id, transferId: draft.id, conversationId: draft.conversationId,
       name: draft.name, kind: draft.kind, direction: 'send', status: draft.status,
       progress: draft.progress, transferredBytes: draft.size * draft.progress, totalBytes: draft.size,
-      error: draft.error, fileCount: draft.nativeSource?.fileCount ?? draft.folderFiles?.length,
+      error: draft.error, fileCount: draft.nativeSource?.fileCount,
       draft: true,
     }))
   const tasks = [...prepared, ...p2pTransferStore.tasks]
@@ -1987,12 +1983,12 @@ async function handleAttachmentDrop(event: DragEvent) {
   }
   const imageFiles = droppedNativeFiles.filter((file) => !directories.has(file.name) && resolveDraftKind(file, 'auto') === 'image')
   const nativeFiles = droppedNativeFiles.filter((file) => directories.has(file.name) || resolveDraftKind(file, 'auto') !== 'image')
-  if (window.imDesktop?.importP2pSources && imageFiles.length) addAttachmentFiles(imageFiles, 'image', conversationId)
-  if (window.imDesktop?.importP2pSources && imageFiles.length && !nativeFiles.length) return
-  if (window.imDesktop?.importP2pSources && nativeFiles.length) {
+  if (imageFiles.length) addAttachmentFiles(imageFiles, 'image', conversationId)
+  if (!nativeFiles.length) return
+  if (nativeFiles.length) {
     if (p2pAttachmentBlockReason()) return
     try {
-      const result = await window.imDesktop.importP2pSources(nativeFiles)
+      const result = await getDesktop().importP2pSources(nativeFiles)
       if (chatDisposed || generation !== attachmentAccountGeneration || String(authStore.currentUser?.userId || '') !== accountId) return
       if (!result.canceled) attachmentDraftStore.addNativeSources(conversationId, result.sources)
     } catch (error) {
@@ -2000,22 +1996,6 @@ async function handleAttachmentDrop(event: DragEvent) {
     }
     return
   }
-  let dropped: Awaited<ReturnType<typeof collectDroppedItems>>
-  try { dropped = await collectDroppedItems(event.dataTransfer) } catch (error) {
-    if (generation === attachmentAccountGeneration) console.warn('文件夹读取失败', error)
-    return
-  }
-  if (chatDisposed || generation !== attachmentAccountGeneration || String(authStore.currentUser?.userId || '') !== accountId) return
-  const { files, folders } = dropped
-  for (const folder of folders) addAttachmentFolder(folder, conversationId)
-  if (files.length) addAttachmentFiles(files, 'auto', conversationId)
-}
-
-// 添加文件夹附件草稿
-function addAttachmentFolder(folder: DroppedFolder, conversationId = chatStore.currentConversation?.conversationId) {
-  if (!conversationId || !authStore.currentUser) return
-  if (p2pAttachmentBlockReason(conversationId, 'folder')) return
-  attachmentDraftStore.addFolder(conversationId, folder)
 }
 
 function preventWindowFileDrop(event: DragEvent) {
@@ -2159,18 +2139,13 @@ async function disbandCurrentGroup() {
   }
 }
 
-// 搜索聊天记录（优先本地搜索，回退服务端搜索）
+// 搜索本机聊天记录
 async function runChatSearch() {
   const conv = chatStore.currentConversation
   const keyword = chatSearchKeyword.value.trim()
   if (!conv || !keyword) return
   try {
-    if (canUseLocalMessageStore()) {
-      chatSearchResults.value = (await searchLocalMessages(conv.conversationId, keyword, 20)).filter(message => !messageLibrary.isDeleted(message))
-    } else {
-      const res = await searchServerMessages(conv.conversationId, keyword, 20)
-      chatSearchResults.value = res.data.records.filter(message => !messageLibrary.isDeleted(message))
-    }
+    chatSearchResults.value = (await searchLocalMessages(conv.conversationId, keyword, 20)).filter(message => !messageLibrary.isDeleted(message))
     hasSearched.value = true
     showSearchDrawer.value = true
   } catch (err: any) {
@@ -2986,7 +2961,7 @@ async function handleServerFileAction(msg: Message, action: TransferAction) {
       if (msg.senderId === userId && msg.status === 'FAILED') {
         if (info.fileId || serverFileStore.hasSource(msg)) await serverFileStore.send(msg, undefined, sendOutgoingMessage)
         else {
-          // After a restart the failed card survives, but the browser File must be selected again.
+          // After a restart the failed card survives, but the renderer File must be selected again.
           const input = document.createElement('input')
           input.type = 'file'
           input.onchange = () => {
@@ -3337,25 +3312,22 @@ function activateFileLabel(event: KeyboardEvent) {
   ;(event.currentTarget as HTMLElement | null)?.click()
 }
 
-function guardP2pPicker(event: Event) {
-  const kind = (event.currentTarget as HTMLElement).querySelector('[webkitdirectory]') ? 'folder' : 'file'
+function guardP2pPicker(event: Event, kind: 'file' | 'folder') {
+  if (isSendingMessage.value) { event.preventDefault(); return }
   const reason = p2pAttachmentBlockReason(undefined, kind)
   if (reason) { event.preventDefault(); showMenuFeedback(reason, true); return }
   if (chatStore.currentConversation?.type === 'GROUP') return
-  if (window.imDesktop?.pickP2pSources) {
-    event.preventDefault()
-    const label = event.currentTarget as HTMLElement
-    void pickNativeAttachments(label.querySelector('[webkitdirectory]') ? 'folder' : 'file')
-  }
+  event.preventDefault()
+  void pickNativeAttachments(kind)
 }
 
 async function pickNativeAttachments(kind: 'file' | 'folder') {
   const conversationId = chatStore.currentConversation?.conversationId
   const accountId = String(authStore.currentUser?.userId || '')
   const generation = attachmentAccountGeneration
-  if (!conversationId || !accountId || !window.imDesktop?.pickP2pSources) return
+  if (!conversationId || !accountId) return
   try {
-    const result = await window.imDesktop.pickP2pSources(kind)
+    const result = await getDesktop().pickP2pSources(kind)
     if (chatDisposed || generation !== attachmentAccountGeneration || String(authStore.currentUser?.userId || '') !== accountId) return
     if (!result.canceled) attachmentDraftStore.addNativeSources(conversationId, result.sources)
   } catch (error) {
@@ -3374,24 +3346,6 @@ function onSendFile(e: Event) {
   const input = e.target as HTMLInputElement
   const files = Array.from(input.files || [])
   if (files.length) addAttachmentFiles(files, 'file')
-  input.value = ''
-}
-
-function onSendFolder(e: Event) {
-  const input = e.target as HTMLInputElement
-  const files = Array.from(input.files || [])
-  if (files.length) {
-    const firstPath = files[0].webkitRelativePath || files[0].name
-    const folderName = firstPath.replace(/\\/g, '/').split('/')[0] || 'folder'
-    addAttachmentFolder({
-      name: folderName,
-      directories: [],
-      files: files.map((file) => ({
-        path: file.webkitRelativePath || file.name,
-        file,
-      })),
-    })
-  }
   input.value = ''
 }
 

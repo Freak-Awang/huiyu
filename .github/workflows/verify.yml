@@ -30,11 +30,11 @@ jobs:
           JWT_SECRET: ci-only-jwt-secret-at-least-32-characters-long
         run: mvn test
 
-      - name: Install IM web dependencies
+      - name: Install desktop dependencies
         working-directory: app/im-web
         run: npm ci
 
-      - name: Build IM web
+      - name: Verify desktop client
         working-directory: app/im-web
         run: |
           npm test

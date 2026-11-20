@@ -19,7 +19,6 @@ vi.mock('../api/message', async (original) => ({
   getMessages: vi.fn(),
 }))
 vi.mock('../utils/localMessageStore', () => ({
-  canUseLocalMessageStore: vi.fn(() => false),
   listLocalMessages: vi.fn(async () => []),
   upsertLocalMessage: vi.fn(async () => undefined),
 }))
@@ -27,7 +26,7 @@ vi.mock('../utils/localMessageStore', () => ({
 import { useChatStore } from './chat'
 import { listConversations } from '../api/conversation'
 import { getPendingMessages, acknowledgeMessage, markRead, getMessages, normalizeMessage } from '../api/message'
-import { upsertLocalMessage, canUseLocalMessageStore, listLocalMessages } from '../utils/localMessageStore'
+import { upsertLocalMessage, listLocalMessages } from '../utils/localMessageStore'
 
 function message(messageId: string, createdAt: string, content = messageId): Message {
   return {
@@ -155,10 +154,10 @@ describe('ChatStore historical message merge', () => {
 describe('ChatStore delivery and read recovery', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.mocked(listLocalMessages).mockResolvedValue([])
     setActivePinia(createPinia())
     vi.mocked(acknowledgeMessage).mockResolvedValue({} as never)
     vi.mocked(upsertLocalMessage).mockResolvedValue(undefined)
-    vi.mocked(canUseLocalMessageStore).mockReturnValue(false)
   })
   afterEach(() => vi.restoreAllMocks())
   const page = (messages: Message[]) => ({ data: messages }) as Awaited<ReturnType<typeof getPendingMessages>>
@@ -167,7 +166,6 @@ describe('ChatStore delivery and read recovery', () => {
     { localPage: [] as Message[] },
     { localPage: [message('old', '2026-07-30T09:00:00Z')] },
   ])('retains memory rows while an empty or partial disk page revalidates', async ({ localPage }) => {
-    vi.mocked(canUseLocalMessageStore).mockReturnValue(true)
     vi.mocked(listLocalMessages).mockResolvedValue(localPage)
     let finish!: (value: Awaited<ReturnType<typeof getMessages>>) => void
     vi.mocked(getMessages).mockReturnValue(new Promise(resolve => { finish = resolve }))
@@ -186,7 +184,6 @@ describe('ChatStore delivery and read recovery', () => {
   })
 
   it('fills older disk gaps without duplicating rows or reverting an in-memory ACK', async () => {
-    vi.mocked(canUseLocalMessageStore).mockReturnValue(true)
     vi.mocked(listLocalMessages).mockResolvedValue([
       message('older', '2026-07-30T09:00:00Z'),
       { ...message('', '2026-07-30T10:00:00Z'), clientMsgId: 'send', status: 'SENDING' },
@@ -202,7 +199,7 @@ describe('ChatStore delivery and read recovery', () => {
     expect(confirmed.status).toBe('SENT')
   })
 
-  it('preserves live rows when a web history page arrives late', async () => {
+  it('preserves live rows when a server history page arrives late', async () => {
     const store = useChatStore()
     const live = message('live', '2026-07-30T10:00:00Z')
     store.messages.set('conversation-1', [live])
@@ -326,7 +323,6 @@ describe('ChatStore delivery and read recovery', () => {
 
   it('recovers an interrupted send after restart and reconciles a lost ACK with server history', async () => {
     const store = useChatStore()
-    vi.mocked(canUseLocalMessageStore).mockReturnValue(true)
     vi.mocked(listLocalMessages).mockResolvedValue([
       { ...message('', '2026-07-30T09:10:00Z'), clientMsgId: 'c1', status: 'SENDING' },
     ])

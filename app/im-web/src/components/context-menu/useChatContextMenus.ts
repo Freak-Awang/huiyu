@@ -1,3 +1,4 @@
+import { getDesktop } from '../../utils/desktop'
 import { computed, onUnmounted, ref, watch, type Ref } from 'vue'
 import { type Conversation, type ConversationMember, pinConversation, muteConversation } from '../../api/conversation'
 import type { Message } from '../../api/message'
@@ -137,10 +138,8 @@ export function useChatContextMenus(actions: ChatMenuActions) {
       if (message.messageType === 'FILE' && parseServerFileContent(message.content)) {
         const item = serverFiles.item(message, account)
         if (item.localReady) {
-          if (!item.browserDownload) {
-            commands.open = () => serverFiles.localAction(message, account, 'open')
-            commands.reveal = () => serverFiles.localAction(message, account, 'reveal')
-          }
+          commands.open = () => serverFiles.localAction(message, account, 'open')
+          commands.reveal = () => serverFiles.localAction(message, account, 'reveal')
           commands.save = () => serverFiles.localAction(message, account, 'saveAs')
         }
         if (!item.expired && !item.localReady) commands.download = () => serverFiles.download(message, account)
@@ -202,8 +201,7 @@ export function useChatContextMenus(actions: ChatMenuActions) {
       if (command === 'redo') { input.redo(); return }
       if (command === 'copy') { await copyMessageText(input.value.slice(start, end)); return }
       if (command === 'cut') { await copyMessageText(input.value.slice(start, end)); input.insertText(''); return }
-      if (window.imDesktop?.editCommand) { await window.imDesktop.editCommand(command); return }
-      if (!document.execCommand(command)) throw new Error('浏览器未允许此操作，请使用键盘快捷键')
+      if (!await getDesktop().editCommand(command)) throw new Error('编辑操作失败，请使用键盘快捷键')
     }
     openContextMenu(event, () => buildInputContextMenu(enabled.value, run), '文本编辑')
   }

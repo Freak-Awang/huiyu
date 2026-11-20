@@ -34,7 +34,6 @@ export interface TransferCenterItem {
   expiresAt?: string
   expired?: boolean
   downloadStatus?: string
-  browserDownload?: boolean
   taskId?: string
   transferId: string
   conversationId?: string

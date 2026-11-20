@@ -3,12 +3,12 @@ import { ref } from 'vue'
 import { downloadFileBlob, getFilePolicy, uploadConversationFile } from '../api/file'
 import { normalizeMessage, type Message } from '../api/message'
 import { parseServerFileContent, formatTransferBytes, isExpiredDownload } from '../utils/fileTransfer'
-import { attachmentKey, hasLocalAttachment, readLocalAttachment, writeLocalAttachment } from '../utils/localAttachments'
+import { getDesktop } from '../utils/desktop'
 import { hashFile } from '../utils/fileHash'
 import type { TransferCenterItem } from '../components/TransferCenter.vue'
 import { useChatStore } from './chat'
 
-interface LocalTransfer { status: string; transferredBytes: number; error?: string; localReady?: boolean; url?: string }
+interface LocalTransfer { status: string; transferredBytes: number; error?: string; localReady?: boolean }
 
 /** Server storage strategy for the shared FILE model. Download state never enters a message or WebSocket. */
 export const useServerFileStore = defineStore('serverFiles', () => {
@@ -81,7 +81,7 @@ export const useServerFileStore = defineStore('serverFiles', () => {
     const status = outgoing ? (message.status === 'FAILED' ? upload?.status || 'failed'
       : message.status === 'SENDING' ? 'sending' : 'completed') : local?.status || 'waiting'
     return { transferId: info.fileId || message.clientMsgId || '', conversationId: message.conversationId,
-      storageMode: 'server', browserDownload: !window.imDesktop?.downloadedFileAction, messageStatus: message.status, name: info.fileName, kind: 'file',
+      storageMode: 'server', messageStatus: message.status, name: info.fileName, kind: 'file',
       direction: outgoing ? 'send' : 'receive', status,
       totalBytes: info.fileSize, transferredBytes: outgoing ? upload?.transferredBytes || 0 : local?.transferredBytes || 0,
       expiresAt: info.expiresAt, expired: local?.status === 'expired' || (!!info.expiresAt && Date.parse(info.expiresAt) <= Date.now()),
@@ -96,13 +96,8 @@ export const useServerFileStore = defineStore('serverFiles', () => {
       if (!info || !info.fileId || restored.has(info.fileId)) return
       restored.add(info.fileId)
       try {
-        let saved: boolean
-        if (window.imDesktop?.localFileState) {
-          const local = await window.imDesktop.localFileState(userId, info.fileId)
-          saved = local?.sha256 === info.sha256 && local?.size === info.fileSize
-        } else {
-          saved = await hasLocalAttachment(attachmentKey(userId, 'file', info.fileId, info.sha256))
-        }
+        const local = await getDesktop().localFileState(userId, info.fileId)
+        const saved = local?.sha256 === info.sha256 && local?.size === info.fileSize
         if (epoch !== generation || controllers.has(`get:${info.fileId}`)) return
         if (saved) {
           downloads.value[info.fileId] = { status: 'completed', transferredBytes: info.fileSize, localReady: true }
@@ -124,7 +119,6 @@ export const useServerFileStore = defineStore('serverFiles', () => {
     const epoch = generation
     const active = () => epoch === generation && !controller.signal.aborted
     controllers.set(`get:${id}`, controller)
-    if (downloads.value[id]?.url) URL.revokeObjectURL(downloads.value[id]!.url!)
     downloads.value[id] = { status: 'receiving', transferredBytes: 0 }
     try {
       const response = await downloadFileBlob(id, loaded => {
@@ -137,20 +131,12 @@ export const useServerFileStore = defineStore('serverFiles', () => {
       if (!info.sha256 || sha256.toLowerCase() !== info.sha256.toLowerCase()) throw new Error('文件校验失败，请重新下载')
       if (!active()) return
       downloads.value[id] = { status: 'committing', transferredBytes: info.fileSize }
-      let url: string | undefined
-      if (window.imDesktop?.saveDownloadedFile) {
-        const bytes = await response.data.arrayBuffer()
-        if (!active()) return
-        await window.imDesktop.saveDownloadedFile(userId, { fileId: id, name: info.fileName, size: info.fileSize, sha256 }, bytes)
-      } else {
-        await writeLocalAttachment(attachmentKey(userId, 'file', id, sha256.toLowerCase()), response.data).catch(() => undefined)
-        if (!active()) return
-        url = URL.createObjectURL(response.data)
-        const anchor = document.createElement('a')
-        anchor.href = url; anchor.download = info.fileName; anchor.click()
-      }
-      if (!active()) { if (url) URL.revokeObjectURL(url); return }
-      downloads.value[id] = { status: 'completed', transferredBytes: info.fileSize, localReady: true, url }
+      const bytes = await response.data.arrayBuffer()
+      if (!active()) return
+      const saved = await getDesktop().saveDownloadedFile(userId, { fileId: id, name: info.fileName, size: info.fileSize, sha256 }, bytes)
+      if (!saved) throw new Error('文件保存失败，请重新下载')
+      if (!active()) return
+      downloads.value[id] = { status: 'completed', transferredBytes: info.fileSize, localReady: true }
     } catch (error) {
       if (epoch !== generation) return
       downloads.value[id] = { status: controller.signal.aborted ? 'cancelled' : isExpiredDownload(error) ? 'expired' : 'failed', transferredBytes: 0,
@@ -163,20 +149,7 @@ export const useServerFileStore = defineStore('serverFiles', () => {
     if (!info?.fileId) return
     const epoch = generation
     try {
-      if (window.imDesktop?.downloadedFileAction) await window.imDesktop.downloadedFileAction(userId, info.fileId, action)
-      else {
-        const local = downloads.value[info.fileId]
-        let url = local?.url
-        if (!url) {
-          const blob = await readLocalAttachment(attachmentKey(userId, 'file', info.fileId, info.sha256))
-          if (epoch !== generation) return
-          if (!blob) throw new Error('浏览器内没有副本，请检查下载目录')
-          url = URL.createObjectURL(blob)
-          downloads.value[info.fileId] = { status: 'completed', localReady: true, transferredBytes: blob.size, url }
-        }
-        const anchor = document.createElement('a')
-        anchor.href = url; anchor.download = info.fileName; anchor.click()
-      }
+      await getDesktop().downloadedFileAction(userId, info.fileId, action)
     } catch (error) {
       if (epoch !== generation) return
       downloads.value[info.fileId] = { status: 'failed', transferredBytes: 0, error: error instanceof Error ? error.message : '打开失败，请重新下载' }
@@ -200,7 +173,6 @@ export const useServerFileStore = defineStore('serverFiles', () => {
   function reset() {
     generation++
     controllers.forEach(controller => controller.abort()); controllers.clear()
-    Object.values(downloads.value).forEach(value => { if (value.url) URL.revokeObjectURL(value.url) })
     uploads.value = {}; downloads.value = {}; sources.clear(); restored.clear()
   }
   return { send, hasSource, item, restore, download, localAction, cancel, reset }

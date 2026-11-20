@@ -2,15 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import type { WsMessage } from '../utils/websocket'
 
-vi.mock('../utils/fileHash', () => ({
-  hashFile: vi.fn(async (_file: File, onProgress?: (progress: number) => void) => {
-    onProgress?.(1)
-    return 'a'.repeat(64)
-  }),
-}))
+import { fileSource } from '../test-fixtures/p2pSource'
 
 import { useP2pTransferStore } from './p2pTransfers'
-import { prepareP2pFile, p2pOfferSummary, P2P_CHUNK_SIZE, P2P_BUFFER_HIGH_WATER } from '../utils/p2pProtocol'
+import { p2pOfferSummary, P2P_CHUNK_SIZE, P2P_BUFFER_HIGH_WATER } from '../utils/p2pProtocol'
 
 type WsHandler = (message: WsMessage) => void
 
@@ -101,14 +96,17 @@ class FakePeerConnection {
   close() { this.connectionState = 'closed'; this.onconnectionstatechange?.() }
 }
 
-function draft(name: string, conversationId: string) {
+const nativeFiles = new Map<string, File>()
+function draft(name: string, conversationId: string, file = { name, size: 1, type: 'text/plain', lastModified: 1 } as File) {
+  nativeFiles.set(name, file)
   return {
     id: name,
     conversationId,
     kind: 'file' as const,
-    file: { name, size: 1, type: 'text/plain', lastModified: 1 } as File,
+    file,
+    nativeSource: { sourceId: name, kind: 'file' as const, name, totalSize: file.size, fileCount: 1, directoryCount: 0 },
     name,
-    size: 1,
+    size: file.size,
     mimeType: 'text/plain',
     lastModified: 1,
     status: 'waiting' as const,
@@ -120,6 +118,7 @@ describe('P2P transfer store', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     FakePeerConnection.instances = []
+    nativeFiles.clear()
     const values = new Map<string, string>()
     vi.stubGlobal('localStorage', {
       getItem: (key: string) => values.get(key) || null,
@@ -127,6 +126,11 @@ describe('P2P transfer store', () => {
     })
     vi.stubGlobal('window', {
       imDesktop: {
+        prepareP2pSource: vi.fn(async (id: string) => ({ manifest: fileSource(nativeFiles.get(id)!).manifest })),
+        readP2pSourceChunk: vi.fn(async (id: string, _index: number, offset: number, length: number) => {
+          const file = nativeFiles.get(id)!
+          return file.slice ? file.slice(offset, offset + length).arrayBuffer() : new Uint8Array(length).buffer
+        }),
         startP2pReceive: vi.fn(),
         prepareP2pReceive: vi.fn(),
         writeP2pChunk: vi.fn(),
@@ -136,6 +140,16 @@ describe('P2P transfer store', () => {
       },
     })
     vi.stubGlobal('RTCPeerConnection', FakePeerConnection)
+  })
+
+  it('requires a native file source and never creates a share from a renderer File', async () => {
+    const socket = new FakeSocket()
+    const store = useP2pTransferStore()
+    store.attachSocket(socket as never)
+    await vi.waitFor(() => expect(store.serverEnabled).toBe(true))
+    await expect(store.createOffer({ ...draft('old', 'c1'), nativeSource: undefined }, 'c1')).rejects.toThrow('重新选择原文件')
+    expect(socket.offerCount).toBe(0)
+    await store.dispose()
   })
 
   it('keeps only one outbound transfer active per peer and ignores duplicate completion', async () => {
@@ -258,7 +272,7 @@ describe('P2P transfer store', () => {
   })
 
   it('restores incomplete tasks paused and registers completed shares without auto-resuming receives', async () => {
-    const source = await prepareP2pFile(draft('one', 'c1').file)
+    const source = await fileSource(draft('one', 'c1').file)
     const content = { ...p2pOfferSummary(source), transferMode: 'p2p_lan', transferId: 'p2p_receive' }
     const records = [
       { taskId: 'incomplete', receiveId: 'incomplete', transferId: 'p2p_receive', messageId: '1', conversationId: 'c1',
@@ -330,7 +344,7 @@ describe('P2P transfer store', () => {
   })
 
   it('keeps old history actions separate from a newer receive and sends cloneable persistence DTOs', async () => {
-    const prepared = await prepareP2pFile(draft('one', 'c1').file)
+    const prepared = await fileSource(draft('one', 'c1').file)
     const content = { ...p2pOfferSummary(prepared), transferMode: 'p2p_lan', transferId: 'p2p_shared' }
     const record = { transferId: 'p2p_shared', messageId: '1', conversationId: 'c1', direction: 'receive',
       totalSize: 1, name: 'one', kind: 'file', fileCount: 1, directoryCount: 0, manifest: prepared.manifest, content }
@@ -362,7 +376,7 @@ describe('P2P transfer store', () => {
   })
 
   it('recognizes a reconciled disk commit on continue without creating another receive', async () => {
-    const prepared = await prepareP2pFile(draft('one', 'c1').file)
+    const prepared = await fileSource(draft('one', 'c1').file)
     const content = { ...p2pOfferSummary(prepared), transferMode: 'p2p_lan', transferId: 'p2p_commit' }
     Object.assign(window.imDesktop!, {
       setP2pAccount: vi.fn(async (id) => id ? [{ taskId: 'commit', receiveId: 'commit', transferId: 'p2p_commit',
@@ -384,7 +398,7 @@ describe('P2P transfer store', () => {
   })
 
   it('awaits native disk suspension before restoring the receive port on automatic reconnect', async () => {
-    const prepared = await prepareP2pFile(draft('one', 'c1').file)
+    const prepared = await fileSource(draft('one', 'c1').file)
     const content = { ...p2pOfferSummary(prepared), transferMode: 'p2p_lan', transferId: 'p2p_reconnect' }
     const events: string[] = []
     let release!: () => void
@@ -454,7 +468,7 @@ describe('P2P transfer store', () => {
     store.attachSocket(socket as never)
     await vi.waitFor(() => expect(store.serverEnabled).toBe(true))
     const file = new File([new Uint8Array(P2P_CHUNK_SIZE * 2)], 'two-chunks.zip')
-    await store.createOffer({ ...draft(file.name, 'c1'), file, size: file.size }, 'c1')
+    await store.createOffer(draft(file.name, 'c1', file), 'c1')
     expect(store.states.p2p_1.status).toBe('waiting')
     socket.emit('P2P_TRANSFER_REQUEST', { transferId: 'p2p_1', routeId: 'chunks' })
     const channel = FakePeerConnection.instances[0].channel!
@@ -494,7 +508,7 @@ describe('P2P transfer store', () => {
   })
 
   it('marks a receiving task failed if native disk commit rejects', async () => {
-    const prepared = await prepareP2pFile(draft('one', 'c1').file)
+    const prepared = await fileSource(draft('one', 'c1').file)
     const content = { ...p2pOfferSummary(prepared), transferMode: 'p2p_lan' as const, transferId: 'p2p_one' }
     Object.assign(window.imDesktop!, {
       startP2pReceive: vi.fn(async () => ({ success: true, receiveId: 'receive', taskId: 'receive', finalPath: 'received.zip' })),
@@ -515,7 +529,7 @@ describe('P2P transfer store', () => {
   })
 
   it('keeps a completed source completed when reconnect discovers a missing source file', async () => {
-    const prepared = await prepareP2pFile(draft('one', 'c1').file)
+    const prepared = await fileSource(draft('one', 'c1').file)
     Object.assign(window.imDesktop!, {
       setP2pAccount: vi.fn(async user => user ? [{ taskId: 'old', sourceId: 'source', transferId: 'p2p_one', direction: 'send',
         status: 'success', name: 'one', kind: 'file', totalSize: 1, transferredBytes: 0, manifest: prepared.manifest }] : []),
@@ -531,7 +545,7 @@ describe('P2P transfer store', () => {
   })
 
   it.each(['completed', 'success', 'finished'])('restores %s history without a local task across logout/login and conversation reload', async status => {
-    const prepared = await prepareP2pFile(draft('one', 'c1').file)
+    const prepared = await fileSource(draft('one', 'c1').file)
     const content = JSON.stringify({ ...p2pOfferSummary(prepared), transferMode: 'p2p_lan', transferId: 'p2p_history', transferStatus: status })
     const message = { content, messageId: '1', conversationId: 'c1', senderId: 'sender' }
     const store = useP2pTransferStore()
@@ -545,7 +559,7 @@ describe('P2P transfer store', () => {
   })
 
   it('completes receives only after disk commit and ignores late native/data-channel events', async () => {
-    const prepared = await prepareP2pFile(draft('one', 'c1').file)
+    const prepared = await fileSource(draft('one', 'c1').file)
     const content = { ...p2pOfferSummary(prepared), transferMode: 'p2p_lan' as const, transferId: 'p2p_one' }
     let finish!: () => void
     const committed = new Promise<{ path: string }>(resolve => { finish = () => resolve({ path: 'received.zip' }) })
@@ -576,7 +590,7 @@ describe('P2P transfer store', () => {
   })
 
   it('keeps a cancelled receive terminal until an explicit new receive task is created', async () => {
-    const prepared = await prepareP2pFile(draft('one', 'c1').file)
+    const prepared = await fileSource(draft('one', 'c1').file)
     const content = { ...p2pOfferSummary(prepared), transferMode: 'p2p_lan' as const, transferId: 'p2p_one' }
     let count = 0
     Object.assign(window.imDesktop!, {

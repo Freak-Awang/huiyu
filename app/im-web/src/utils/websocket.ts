@@ -95,7 +95,7 @@ export class WebSocketManager {
       const ticket = await this.ticketProvider()
       if (this.intentionalClose || generation !== this.generation || attempt !== this.connectionAttempt) return
       const separator = getWsBaseUrl().includes('?') ? '&' : '?'
-      const url = `${getWsBaseUrl()}${separator}ticket=${encodeURIComponent(ticket)}&presenceProtocol=2&clientId=${this.clientId}&deviceType=${window.imDesktop ? 'desktop' : 'web'}`
+      const url = `${getWsBaseUrl()}${separator}ticket=${encodeURIComponent(ticket)}&presenceProtocol=2&clientId=${this.clientId}&deviceType=desktop`
       const socket = new WebSocket(url)
       this.ws = socket
 

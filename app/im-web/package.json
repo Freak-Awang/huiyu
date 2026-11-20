@@ -14,6 +14,7 @@
     "build:desktop": "npm run build:renderer && npm run build:electron && electron-builder --win nsis --x64 --publish never",
     "desktop:preview": "npm run build:renderer && npm run build:electron && electron .",
     "test": "vitest run",
+    "test:desktop-startup": "node scripts/test-desktop-startup.mjs",
     "test:file-card-ui": "vue-tsc --noEmit -p scripts/file-card-fixture/tsconfig.json && node scripts/test-file-card-ui.mjs",
     "test:emoji-ui": "vue-tsc --noEmit -p scripts/emoji-fixture/tsconfig.json && node scripts/test-emoji-ui.mjs",
     "validate:emoji": "node scripts/validate-emoji-assets.mjs",

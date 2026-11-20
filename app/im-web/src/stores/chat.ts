@@ -22,7 +22,6 @@ import {
   type MessageReadReceipt,
 } from '../api/message'
 import {
-  canUseLocalMessageStore,
   listLocalMessages,
   upsertLocalMessage,
 } from '../utils/localMessageStore'
@@ -158,52 +157,43 @@ export const useChatStore = defineStore('chat', () => {
   /**
    * 加载会话历史消息。
    * 桌面端优先读取本地缓存实现秒开，再与服务器数据合并；
-   * Web 端直接请求服务器分页数据。
    * @param convId 会话 ID
    * @param beforeId 分页锚点消息 ID（加载更早消息时传入）
    */
   async function fetchMessages(convId: string, beforeId?: string) {
     const epoch = generation
-    if (canUseLocalMessageStore()) {
-      // Desktop mode reads local history first so the chat opens instantly and still works during transient server outages.
-      const localMessages = await listLocalMessages(convId, beforeId, 50)
-      if (epoch !== generation) return
-      // A previous process cannot still be waiting for an acknowledgement.
-      for (const message of localMessages) {
-        if (message.status === 'SENDING' && !messages.value.get(convId)?.some(
-          (active) => active.clientMsgId === message.clientMsgId && active.status === 'SENDING',
-        )) message.status = 'FAILED'
-      }
-      const existingRaw = messages.value.get(convId)
-      const existing = Array.isArray(existingRaw) ? existingRaw : []
-      // Disk may lag live messages/ACKs, or contain only the most recent page.
-      // Keep rendered rows and their identities while filling gaps from disk.
-      const ids = new Set(existing.flatMap(message => [message.messageId, message.clientMsgId].filter(Boolean)))
-      const missing = localMessages.filter(message => {
-        if ((message.messageId && ids.has(message.messageId)) || (message.clientMsgId && ids.has(message.clientMsgId))) return false
-        if (message.messageId) ids.add(message.messageId)
-        if (message.clientMsgId) ids.add(message.clientMsgId)
-        return true
-      })
-      if (missing.length || !messages.value.has(convId)) {
-        messages.value.set(convId, [...existing, ...missing].sort((a, b) => messageSortValue(a) - messageSortValue(b)
-          || (a.messageId || a.clientMsgId || '').localeCompare(b.messageId || b.clientMsgId || '')))
-      }
-      try {
-        const res = await getMessages(convId, beforeId)
-        if (epoch !== generation) return
-        // Server data remains authoritative for delivery/read status and replaces optimistic local records by id/clientMsgId.
-        mergeServerMessages(convId, [...res.data.records].reverse())
-      } catch {
-        // Local history remains usable if the server is unavailable.
-      }
-      return
-    }
-    const res = await getMessages(convId, beforeId)
+    // Desktop mode reads local history first so the chat opens instantly and still works during transient server outages.
+    const localMessages = await listLocalMessages(convId, beforeId, 50)
     if (epoch !== generation) return
-    const msgs = [...res.data.records].reverse()
-    mergeServerMessages(convId, msgs)
-    if (!messages.value.has(convId)) messages.value.set(convId, [])
+    // A previous process cannot still be waiting for an acknowledgement.
+    for (const message of localMessages) {
+      if (message.status === 'SENDING' && !messages.value.get(convId)?.some(
+        (active) => active.clientMsgId === message.clientMsgId && active.status === 'SENDING',
+      )) message.status = 'FAILED'
+    }
+    const existingRaw = messages.value.get(convId)
+    const existing = Array.isArray(existingRaw) ? existingRaw : []
+    // Disk may lag live messages/ACKs, or contain only the most recent page.
+    // Keep rendered rows and their identities while filling gaps from disk.
+    const ids = new Set(existing.flatMap(message => [message.messageId, message.clientMsgId].filter(Boolean)))
+    const missing = localMessages.filter(message => {
+      if ((message.messageId && ids.has(message.messageId)) || (message.clientMsgId && ids.has(message.clientMsgId))) return false
+      if (message.messageId) ids.add(message.messageId)
+      if (message.clientMsgId) ids.add(message.clientMsgId)
+      return true
+    })
+    if (missing.length || !messages.value.has(convId)) {
+      messages.value.set(convId, [...existing, ...missing].sort((a, b) => messageSortValue(a) - messageSortValue(b)
+        || (a.messageId || a.clientMsgId || '').localeCompare(b.messageId || b.clientMsgId || '')))
+    }
+    try {
+      const res = await getMessages(convId, beforeId)
+      if (epoch !== generation) return
+      // Server data remains authoritative for delivery/read status and replaces optimistic local records by id/clientMsgId.
+      mergeServerMessages(convId, [...res.data.records].reverse())
+    } catch {
+      // Local history remains usable if the server is unavailable.
+    }
   }
 
   function messageSortValue(message: Message): number {

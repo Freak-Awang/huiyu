@@ -85,7 +85,6 @@ const actions = computed<Array<{ value: TransferAction; label: string }>>(() => 
       if (props.item.messageStatus === 'FAILED') return [{ value: 'resume', label: '重新发送' }]
       return props.item.transferId && /^\d+$/.test(props.item.transferId) ? [] : [{ value: 'cancel', label: '取消' }]
     }
-    if (props.item.localReady && props.item.browserDownload) return [{ value: 'saveAs', label: '保存到下载目录' }]
     if (props.item.localReady) return [{ value: 'open', label: '打开' }, { value: 'reveal', label: '定位' }, { value: 'saveAs', label: '另存为' }]
     if (['receiving', 'verifying', 'committing'].includes(props.item.downloadStatus || '')) return [{ value: 'cancel', label: '取消下载' }]
     if (props.item.expired) return []
@@ -98,7 +97,7 @@ const actions = computed<Array<{ value: TransferAction; label: string }>>(() => 
   if (status === 'pending' && props.item.direction === 'receive' && ['waiting', 'pending'].includes(props.item.status)) return [{ value: 'resume', label: '接收' }]
   return [{ value: 'pause', label: '暂停' }, cancel]
 })
-const canOpen = computed(() => transferStatus.value === 'completed' && (props.item.storageMode !== 'server' || (props.item.localReady && !props.item.browserDownload)) && !props.disabled && !props.busy)
+const canOpen = computed(() => transferStatus.value === 'completed' && (props.item.storageMode !== 'server' || props.item.localReady) && !props.disabled && !props.busy)
 function openCard() { if (canOpen.value) emit('action', 'open') }
 </script>
 
