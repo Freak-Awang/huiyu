@@ -17,31 +17,39 @@ import com.im.server.mapper.UpdatePackageMapper;
 import com.im.server.service.UpdatePackageService;
 import com.im.server.util.ChecksumUtil;
 import com.im.server.util.SignatureUtil;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
+import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 /**
@@ -53,6 +61,18 @@ public class UpdatePackageServiceImpl implements UpdatePackageService {
     private static final Logger log = LoggerFactory.getLogger(UpdatePackageServiceImpl.class);
     private static final Pattern VERSION_PATTERN = Pattern.compile("^\\d+\\.\\d+\\.\\d+$");
     private static final Pattern CHANNEL_PATTERN = Pattern.compile("^[a-z0-9-]{1,20}$");
+    private static final long XDELTA_TIMEOUT_MINUTES = 5L;
+
+    private final ExecutorService backgroundExecutor = Executors.newFixedThreadPool(2, r -> {
+        Thread thread = new Thread(r, "update-package-worker");
+        thread.setDaemon(true);
+        return thread;
+    });
+
+    @PreDestroy
+    public void shutdownExecutor() {
+        backgroundExecutor.shutdownNow();
+    }
 
     @Autowired
     private AppVersionMapper versionMapper;
@@ -75,12 +95,22 @@ public class UpdatePackageServiceImpl implements UpdatePackageService {
         if (pkg == null) {
             throw new BusinessException(404, "更新包不存在");
         }
+        AppVersion appVersion = versionMapper.selectById(pkg.getVersionId());
+        if (appVersion == null || !Integer.valueOf(AppVersion.STATUS_PUBLISHED).equals(appVersion.getStatus())) {
+            throw new BusinessException(404, "更新包不存在或未发布");
+        }
         Path filePath = resolveStoragePath(pkg.getFilePath());
         if (!Files.exists(filePath)) {
             throw new BusinessException(404, "更新包文件已丢失");
         }
 
-        CompletableFuture.runAsync(() -> packageMapper.incrementDownloadCount(packageId));
+        backgroundExecutor.execute(() -> {
+            try {
+                packageMapper.incrementDownloadCount(packageId);
+            } catch (Exception e) {
+                log.warn("Failed to increment download count for packageId={}: {}", packageId, e.getMessage());
+            }
+        });
 
         long fileSize;
         try {
@@ -89,15 +119,16 @@ public class UpdatePackageServiceImpl implements UpdatePackageService {
             throw new BusinessException(500, "读取更新包失败");
         }
 
-        // 断点续传：解析 Range: bytes=start-end
+        String safeFileName = sanitizeFileName(pkg.getFileName());
+        // 断点续传：解析 Range: bytes=start-end 或 bytes=-suffix
         if (StringUtils.hasText(rangeHeader) && rangeHeader.startsWith("bytes=")) {
-            return handleRangeRequest(filePath, pkg.getFileName(), fileSize, rangeHeader);
+            return handleRangeRequest(filePath, safeFileName, fileSize, rangeHeader);
         }
 
         Resource resource = new FileSystemResource(filePath);
         return ResponseEntity.ok()
                 .contentType(MediaType.APPLICATION_OCTET_STREAM)
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + pkg.getFileName() + "\"")
+                .header(HttpHeaders.CONTENT_DISPOSITION, attachmentDisposition(safeFileName))
                 .header(HttpHeaders.ACCEPT_RANGES, "bytes")
                 .contentLength(fileSize)
                 .body(resource);
@@ -109,10 +140,40 @@ public class UpdatePackageServiceImpl implements UpdatePackageService {
     private ResponseEntity<Resource> handleRangeRequest(Path filePath, String fileName, long fileSize,
                                                         String rangeHeader) {
         try {
-            String[] ranges = rangeHeader.replace("bytes=", "").split("-");
-            long start = Long.parseLong(ranges[0].trim());
-            long end = ranges.length > 1 && StringUtils.hasText(ranges[1].trim())
-                    ? Long.parseLong(ranges[1].trim()) : fileSize - 1;
+            if (fileSize <= 0) {
+                return ResponseEntity.status(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                        .header(HttpHeaders.CONTENT_RANGE, "bytes */0")
+                        .build();
+            }
+            String spec = rangeHeader.substring("bytes=".length()).trim();
+            int comma = spec.indexOf(',');
+            if (comma >= 0) {
+                spec = spec.substring(0, comma).trim();
+            }
+            int dash = spec.indexOf('-');
+            if (dash < 0 || spec.indexOf('-', dash + 1) >= 0) {
+                throw new BusinessException(400, "非法的 Range 请求");
+            }
+            String startPart = spec.substring(0, dash).trim();
+            String endPart = spec.substring(dash + 1).trim();
+            long start;
+            long end;
+            if (startPart.isEmpty()) {
+                if (endPart.isEmpty()) {
+                    throw new BusinessException(400, "非法的 Range 请求");
+                }
+                long suffix = Long.parseLong(endPart);
+                if (suffix <= 0) {
+                    return ResponseEntity.status(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                            .header(HttpHeaders.CONTENT_RANGE, "bytes */" + fileSize)
+                            .build();
+                }
+                start = Math.max(0L, fileSize - suffix);
+                end = fileSize - 1;
+            } else {
+                start = Long.parseLong(startPart);
+                end = endPart.isEmpty() ? fileSize - 1 : Long.parseLong(endPart);
+            }
             if (start < 0 || start >= fileSize || end < start) {
                 return ResponseEntity.status(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
                         .header(HttpHeaders.CONTENT_RANGE, "bytes */" + fileSize)
@@ -124,7 +185,12 @@ public class UpdatePackageServiceImpl implements UpdatePackageService {
             final long skipBytes = start;
             final long remaining = contentLength;
             InputStream inputStream = Files.newInputStream(filePath);
-            inputStream.skip(skipBytes);
+            try {
+                inputStream.skipNBytes(skipBytes);
+            } catch (IOException e) {
+                try { inputStream.close(); } catch (IOException suppressed) { e.addSuppressed(suppressed); }
+                throw e;
+            }
 
             // 有界流：仅输出请求区间的字节
             InputStream bounded = new InputStream() {
@@ -169,18 +235,21 @@ public class UpdatePackageServiceImpl implements UpdatePackageService {
             };
             return ResponseEntity.status(HttpStatus.PARTIAL_CONTENT)
                     .contentType(MediaType.APPLICATION_OCTET_STREAM)
-                    .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + fileName + "\"")
+                    .header(HttpHeaders.CONTENT_DISPOSITION, attachmentDisposition(fileName))
                     .header(HttpHeaders.CONTENT_RANGE,
                             String.format("bytes %d-%d/%d", skipBytes, contentRangeEnd, fileSize))
                     .header(HttpHeaders.ACCEPT_RANGES, "bytes")
                     .contentLength(contentLength)
                     .body(partial);
+        } catch (BusinessException e) {
+            throw e;
         } catch (IOException | NumberFormatException e) {
             throw new BusinessException(400, "非法的 Range 请求");
         }
     }
 
     @Override
+    @Transactional
     public AppVersion publishVersion(MultipartFile file, String version, Integer buildNumber, String channel,
                                      String updateType, String changelog, String minVersion,
                                      LocalDateTime forceDeadline, boolean publish) {
@@ -211,10 +280,23 @@ public class UpdatePackageServiceImpl implements UpdatePackageService {
         Path target = resolveStoragePath(relativePath);
         try {
             Files.createDirectories(target.getParent());
-            file.transferTo(target);
+            try (InputStream in = file.getInputStream()) {
+                Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
+            }
         } catch (IOException e) {
             log.error("Failed to store update package", e);
             throw new BusinessException(500, "保存安装包文件失败");
+        }
+
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCompletion(int status) {
+                    if (status != STATUS_COMMITTED) {
+                        try { Files.deleteIfExists(target); } catch (IOException ignored) { /* best-effort */ }
+                    }
+                }
+            });
         }
 
         // 2. 计算 SHA256 并签名
@@ -222,6 +304,7 @@ public class UpdatePackageServiceImpl implements UpdatePackageService {
         try {
             checksum = ChecksumUtil.sha256(target);
         } catch (IOException e) {
+            try { Files.deleteIfExists(target); } catch (IOException ignored) { /* best-effort */ }
             throw new BusinessException(500, "计算文件校验和失败");
         }
         String signature = signatureUtil.sign(checksum);
@@ -249,8 +332,18 @@ public class UpdatePackageServiceImpl implements UpdatePackageService {
         fullPackage.setDownloadCount(0);
         packageMapper.insert(fullPackage);
 
-        // 4. 异步为最近的历史版本生成增量补丁
-        generatePatchesAsync(appVersion, target);
+        // 4. 事务提交后异步为最近的历史已发布版本生成增量补丁
+        Runnable triggerPatches = () -> generatePatchesAsync(appVersion, target);
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    triggerPatches.run();
+                }
+            });
+        } else {
+            triggerPatches.run();
+        }
 
         log.info("Version published: {} {} (build {}, channel {}, publish={})",
                 version, fileName, buildNumber, channel, publish);
@@ -258,18 +351,20 @@ public class UpdatePackageServiceImpl implements UpdatePackageService {
     }
 
     /**
-     * 异步为新版本生成针对最近 N 个历史版本的 xdelta3 增量补丁。
+     * 异步为新版本生成针对最近 N 个历史已发布低版本的 xdelta3 增量补丁。
      */
     private void generatePatchesAsync(AppVersion newVersion, Path newFile) {
         int maxSources = properties.getMaxPatchSourceVersions() != null
                 ? properties.getMaxPatchSourceVersions() : 3;
         List<AppVersion> recentVersions = versionMapper.selectList(new LambdaQueryWrapper<AppVersion>()
                 .eq(AppVersion::getChannel, newVersion.getChannel())
+                .eq(AppVersion::getStatus, AppVersion.STATUS_PUBLISHED)
+                .lt(AppVersion::getBuildNumber, newVersion.getBuildNumber())
                 .ne(AppVersion::getId, newVersion.getId())
                 .orderByDesc(AppVersion::getBuildNumber)
                 .last("LIMIT " + Math.max(1, maxSources)));
 
-        CompletableFuture.runAsync(() -> {
+        backgroundExecutor.execute(() -> {
             for (AppVersion oldVersion : recentVersions) {
                 try {
                     UpdatePackage oldFull = packageMapper.selectOne(new LambdaQueryWrapper<UpdatePackage>()
@@ -306,9 +401,17 @@ public class UpdatePackageServiceImpl implements UpdatePackageService {
                 properties.getXdelta3Path(), "-e", "-f", "-s",
                 oldFile.toString(), newFile.toString(), patchPath.toString())
                 .redirectErrorStream(true)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                 .start();
-        int exitCode = process.waitFor();
+        boolean finished = process.waitFor(XDELTA_TIMEOUT_MINUTES, TimeUnit.MINUTES);
+        if (!finished) {
+            process.destroyForcibly();
+            Files.deleteIfExists(patchPath);
+            throw new IOException("xdelta3 timed out after " + XDELTA_TIMEOUT_MINUTES + " minutes");
+        }
+        int exitCode = process.exitValue();
         if (exitCode != 0 || !Files.exists(patchPath)) {
+            Files.deleteIfExists(patchPath);
             throw new IOException("xdelta3 exited with code " + exitCode);
         }
 
@@ -359,6 +462,7 @@ public class UpdatePackageServiceImpl implements UpdatePackageService {
     }
 
     @Override
+    @Transactional
     public void saveGrayStrategy(Long versionId, com.im.common.dto.update.GrayStrategyRequest request) {
         AppVersion version = versionMapper.selectById(versionId);
         if (version == null) {
@@ -449,6 +553,19 @@ public class UpdatePackageServiceImpl implements UpdatePackageService {
     }
 
     private String sanitizeFileName(String name) {
-        return name.replaceAll("[<>:\"/\\\\|?*]", "_");
+        String cleaned = (name == null ? "" : name)
+                .replaceAll("[\\u0000-\\u001F\\u007F<>:\"/\\\\|?*;]", "_")
+                .trim();
+        if (cleaned.isEmpty() || ".".equals(cleaned) || "..".equals(cleaned)) {
+            return "update-package.bin";
+        }
+        return cleaned.length() > 180 ? cleaned.substring(0, 180) : cleaned;
+    }
+
+    private String attachmentDisposition(String fileName) {
+        return ContentDisposition.attachment()
+                .filename(sanitizeFileName(fileName), StandardCharsets.UTF_8)
+                .build()
+                .toString();
     }
 }

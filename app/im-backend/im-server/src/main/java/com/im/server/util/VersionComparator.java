@@ -23,7 +23,7 @@ public final class VersionComparator {
             int p1 = i < parts1.length ? parsePart(parts1[i]) : 0;
             int p2 = i < parts2.length ? parsePart(parts2[i]) : 0;
             if (p1 != p2) {
-                return p1 - p2;
+                return Integer.compare(p1, p2);
             }
         }
         return 0;

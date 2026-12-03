@@ -8,7 +8,7 @@
 import { app, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, shell } from 'electron'
 import type { IpcMainInvokeEvent } from 'electron'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   listLocalMessages,
@@ -32,9 +32,14 @@ import { readAvatar, writeAvatar } from './avatarFiles.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
+/** 仅在非打包开发态允许使用 Vite 开发服务器地址，防止生产包被环境变量劫持 */
+function devServerUrl() {
+  return !app.isPackaged ? process.env.VITE_DEV_SERVER_URL : undefined
+}
+
 /** 应用图标路径：开发模式读 public/，生产模式读 Vite 拷贝进 dist/ 的副本 */
 function appIconPath(filename = 'app-icon.png') {
-  const base = process.env.VITE_DEV_SERVER_URL ? '../public' : '../dist'
+  const base = devServerUrl() ? '../public' : '../dist'
   return join(__dirname, base, filename)
 }
 
@@ -103,8 +108,9 @@ async function saveStorageLocation(location: string) {
 function isTrustedRendererUrl(value: string) {
   try {
     const target = new URL(value)
-    if (process.env.VITE_DEV_SERVER_URL) {
-      return target.origin === new URL(process.env.VITE_DEV_SERVER_URL).origin
+    const devUrl = devServerUrl()
+    if (devUrl) {
+      return target.origin === new URL(devUrl).origin
     }
     return target.protocol === 'file:'
       && fileURLToPath(target).toLowerCase() === join(__dirname, '../dist/index.html').toLowerCase()
@@ -119,6 +125,22 @@ function isTrustedRendererUrl(value: string) {
  * - 阻止导航到非可信 URL
  * - 禁用 webview 标签
  */
+function isAllowedPackagedFileUrl(value: string) {
+  try {
+    const target = new URL(value)
+    if (target.protocol !== 'file:') return true
+    // Block UNC / SMB hostnames (e.g. file://attacker/share/x.png) that could leak Windows NTLM credentials.
+    if (target.hostname && target.hostname.toLowerCase() !== 'localhost') return false
+    const allowedRoot = resolve(__dirname, '../dist')
+    const resolvedTarget = resolve(fileURLToPath(target))
+    const normalizedRoot = process.platform === 'win32' ? allowedRoot.toLowerCase() : allowedRoot
+    const normalizedTarget = process.platform === 'win32' ? resolvedTarget.toLowerCase() : resolvedTarget
+    return normalizedTarget === normalizedRoot || normalizedTarget.startsWith(normalizedRoot + sep)
+  } catch {
+    return false
+  }
+}
+
 function hardenRendererWindow(window: BrowserWindow) {
   window.webContents.setWindowOpenHandler(({ url }) => {
     const safeUrl = safeExternalUrl(url)
@@ -129,6 +151,9 @@ function hardenRendererWindow(window: BrowserWindow) {
     if (!isTrustedRendererUrl(url)) event.preventDefault()
   })
   window.webContents.on('will-attach-webview', (event) => event.preventDefault())
+  window.webContents.session?.webRequest?.onBeforeRequest({ urls: ['file://*/*'] }, (details, callback) => {
+    callback({ cancel: !isAllowedPackagedFileUrl(details.url) })
+  })
 }
 
 /** 断言 IPC 请求来自主窗口，防止其他窗口或 webview 伪造请求 */
@@ -178,10 +203,14 @@ function createMainWindow() {
       mainWindow?.hide()
     }
   })
+  mainWindow.on('closed', () => {
+    mainWindow = null
+  })
   hardenRendererWindow(mainWindow)
 
-  if (process.env.VITE_DEV_SERVER_URL) {
-    mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL)
+  const devUrl = devServerUrl()
+  if (devUrl) {
+    mainWindow.loadURL(devUrl)
   } else {
     mainWindow.loadFile(join(__dirname, '../dist/index.html'))
   }
@@ -198,7 +227,7 @@ function createTray() {
   tray.setToolTip('ArtTalk')
   tray.setContextMenu(
     Menu.buildFromTemplate([
-      { label: '显示主窗口', click: () => mainWindow?.show() },
+      { label: '显示主窗口', click: () => focusMainWindow() },
       {
         label: '退出',
         click: () => {
@@ -208,7 +237,7 @@ function createTray() {
       },
     ])
   )
-  tray.on('double-click', () => mainWindow?.show())
+  tray.on('double-click', () => focusMainWindow())
 }
 
 /** 将主窗口置于前台：显示、还原、聚焦 */

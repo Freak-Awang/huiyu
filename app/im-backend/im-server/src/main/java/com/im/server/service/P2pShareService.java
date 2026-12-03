@@ -47,14 +47,17 @@ public class P2pShareService {
         ReentrantLock lock = registry.controlLock();
         lock.lock();
         boolean transactional = TransactionSynchronizationManager.isSynchronizationActive();
-        if (transactional) TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override public void afterCompletion(int status) { lock.unlock(); }
-        });
-        return new Guard(lock, transactional);
+        if (transactional) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override public void afterCompletion(int status) { registry.unlockControl(); }
+            });
+        }
+        return new Guard(registry, transactional);
     }
 
-    public record Guard(ReentrantLock lock, boolean transactional) implements AutoCloseable {
-        @Override public void close() { if (!transactional) lock.unlock(); }
+    public record Guard(P2pTransferRegistry registry, boolean transactional) implements AutoCloseable {
+        public void deferAfterUnlock(Runnable action) { registry.deferAfterUnlock(action); }
+        @Override public void close() { if (!transactional) registry.unlockControl(); }
     }
 
     /** Called in the same transaction as message insertion, also for a deduplicated offer. */
@@ -168,7 +171,10 @@ public class P2pShareService {
 
     private void send(Long user, String command, ObjectNode data) {
         ObjectNode envelope = json.createObjectNode(); envelope.put("cmd", command); envelope.set("data", data);
-        try { sessions.sendToUser(user, envelope.toString()); }
-        catch (RuntimeException ignored) { /* Durable state is authoritative on reconnect. */ }
+        String payload = envelope.toString();
+        registry.deferAfterUnlock(() -> {
+            try { sessions.sendToUser(user, payload); }
+            catch (RuntimeException ignored) { /* Durable state is authoritative on reconnect. */ }
+        });
     }
 }

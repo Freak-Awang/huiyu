@@ -196,6 +196,8 @@ function sortMessages(messages: LocalMessageRecord[]) {
  */
 export async function upsertLocalMessage(userId: string, message: LocalMessageRecord) {
   if (!userId || !message?.conversationId) return
+  assertLibraryId(userId)
+  assertLibraryId(message.conversationId)
   await mutateStore((store) => {
     // A recall must also erase the saved snapshot. A late ACK/history sync cannot resurrect a local deletion.
     if (message.status === 'RECALLED' && store.users[userId]?.favorites) {
@@ -232,6 +234,8 @@ export async function listLocalMessages(
   beforeMessageId?: string,
   pageSize = 50,
 ) {
+  assertLibraryId(userId)
+  assertLibraryId(conversationId)
   const store = await readStore()
   const bucket = sortMessages([...(store.users[userId]?.conversations[conversationId] || [])])
   const limit = Math.max(1, Math.min(pageSize, 200))
@@ -263,6 +267,8 @@ export async function listLocalP2pMessages(userId: string): Promise<LocalMessage
  * @param limit - 返回条数上限，默认20
  */
 export async function searchLocalMessages(userId: string, conversationId: string, keyword: string, limit = 20) {
+  assertLibraryId(userId)
+  assertLibraryId(conversationId)
   const store = await readStore()
   const normalizedKeyword = keyword.trim().toLowerCase()
   if (!normalizedKeyword) return []
@@ -303,6 +309,7 @@ export async function getLocalMessageStats(userId: string): Promise<LocalMessage
  */
 export async function clearLocalMessages(userId: string) {
   if (!userId) return false
+  assertLibraryId(userId)
   return mutateStore((store) => {
     // Cache cleanup must not erase deliberate deletions or a user's saved collection.
     if (store.users[userId]) store.users[userId].conversations = {}
@@ -315,6 +322,8 @@ export async function clearLocalMessages(userId: string) {
  */
 export async function clearLocalConversationMessages(userId: string, conversationId: string) {
   if (!userId || !conversationId) return false
+  assertLibraryId(userId)
+  assertLibraryId(conversationId)
   return mutateStore((store) => {
     const conversations = store.users[userId]?.conversations
     if (conversations) delete conversations[conversationId]

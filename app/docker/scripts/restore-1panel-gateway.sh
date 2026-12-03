@@ -7,12 +7,14 @@ die() { echo "停止：$*" >&2; exit 1; }
 
 [[ $# == 0 || $# == 2 ]] || die '用法：bash restore-1panel-gateway.sh [服务端证书 私钥]'
 [[ $EUID == 0 ]] || die '请在服务器的 root 终端执行'
-container=1Panel-openresty-R1ww
-ip=172.16.59.253
+container=${OPENRESTY_CONTAINER:-1Panel-openresty-R1ww}
+ip=${GATEWAY_IP:-172.16.59.253}
 origin="https://$ip:8443"
 prefix=/usr/local/openresty/nginx/conf
 script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
-ca="$script_dir/huiyu-root-ca.crt"
+[[ -r $script_dir/repair-1panel-admin.sh ]] || die '请将 repair-1panel-admin.sh 放在同目录后运行'
+ca="$script_dir/../../im-web/build/huiyu-root-ca.crt"
+[[ -r $ca ]] || ca="$script_dir/huiyu-root-ca.crt"
 [[ -r $ca ]] || ca=/opt/linghui-im/linghui-im/app/im-web/build/huiyu-root-ca.crt
 pin=f3deaa71afc0764a48791aae5954d0d708f12c7cb21bf65083015d6837adcea2
 [[ -r $ca ]] || die '请将客户端随附的 huiyu-root-ca.crt 放在脚本旁再运行'
@@ -40,7 +42,11 @@ preflight() {
              line ~ /^access-control-allow-headers:/ && line ~ /content-type|\*/ {header=1}
              END {exit !(status ~ /^2/ && origin && method && header)}'
 }
-if preflight "$origin" 2>/dev/null; then echo '8443 已通过证书和登录预检，无需修复。'; exit 0; fi
+if preflight "$origin" 2>/dev/null; then
+    echo '8443 已通过证书和登录预检，继续检查管理后台。'
+    bash "$script_dir/repair-1panel-admin.sh"
+    exit 0
+fi
 preflight http://127.0.0.1:8080 || die '后端登录预检未通过，请检查 /api/auth/login 的 OPTIONS 响应'
 nginx_cmd -t || die '现有 OpenResty 配置校验失败'
 [[ ! -e $site && ! -L $site ]] || die "$site 已存在，请检查该站点，脚本不会覆盖"
@@ -115,6 +121,10 @@ server {
     ssl_certificate $cert_mount/tls.crt;
     ssl_certificate_key $cert_mount/tls.key;
     ssl_protocols TLSv1.2 TLSv1.3;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' wss: https:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
 
     proxy_http_version 1.1;
     location /api/ {
@@ -151,6 +161,11 @@ nginx_cmd -s reload
 for attempt in 1 2 3 4 5; do
     if preflight "$origin"; then
         echo "已恢复 $origin，服务器本机证书验证和登录预检通过。"
+        # Keep the recovered API gateway even if admin build files are missing.
+        # The admin repair has its own backup and rollback of this server block.
+        trap - EXIT
+        rm -f -- "$new_site"
+        bash "$script_dir/repair-1panel-admin.sh"
         exit 0
     fi
     sleep 1

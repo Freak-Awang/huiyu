@@ -14,7 +14,7 @@ services:
     volumes:
       - mysql-data:/var/lib/mysql
       - ./mysql-init/00-users.sh:/docker-entrypoint-initdb.d/00-users.sh:ro
-      - ../im-backend/sql/schema.sql:/docker-entrypoint-initdb.d/schema.sql
+      - ../im-backend/sql/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
     command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
@@ -54,7 +54,7 @@ services:
       TZ: Asia/Shanghai
     command: server /data --address ":9000" --console-address ":9001"
     ports:
-      - "${MINIO_CONSOLE_BIND_IP:-172.16.59.253}:9001:9001"
+      - "${MINIO_CONSOLE_BIND_IP:-127.0.0.1}:9001:9001"
     volumes:
       - type: bind
         source: ${MINIO_DATA_PATH:-/opt/minio/data}
@@ -86,6 +86,7 @@ services:
       P2P_FILE_TRANSFER_ENABLED: ${P2P_FILE_TRANSFER_ENABLED:-true}
       FILE_STORAGE: ${FILE_STORAGE:-local}
       FILE_UPLOAD_PATH: /app/upload
+      UPDATE_STORAGE_PATH: /app/updates
       MINIO_ENDPOINT: http://minio:9000
       MINIO_BUCKET: ${MINIO_BUCKET:-im-files}
       MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:?set MINIO_ACCESS_KEY in .env}
@@ -94,6 +95,9 @@ services:
       - type: bind
         source: ${LOCAL_UPLOAD_PATH:-/opt/im-project/huiyu/data/upload}
         target: /app/upload
+      - type: bind
+        source: ${UPDATES_PATH:-/opt/linghui-im/data/updates}
+        target: /app/updates
     depends_on:
       mysql:
         condition: service_healthy
@@ -125,7 +129,7 @@ services:
         source: ${TLS_KEY_PATH:?set TLS_KEY_PATH in .env}
         target: /etc/nginx/tls/tls.key
         read_only: true
-      - ../im-admin/dist:/usr/share/nginx/html/admin
+      - ../im-admin/dist:/usr/share/nginx/html/admin:ro
     depends_on:
       backend:
         condition: service_healthy

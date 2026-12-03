@@ -297,17 +297,19 @@ function handleAdd(parentDept: DeptNode | null) {
   isEdit.value = false
   form.parentId = parentDept?.id
   dialogVisible.value = true
+  formRef.value?.clearValidate()
 }
 
 /** 打开编辑抽屉并回填数据 */
 function handleEdit(data: DeptNode) {
   isEdit.value = true
   form.id = data.id
-  form.parentId = data.parentId
+  form.parentId = data.parentId || undefined
   form.name = data.name
   form.sortOrder = data.sortOrder ?? 0
   form.status = data.status
   dialogVisible.value = true
+  formRef.value?.clearValidate()
 }
 
 /** 提交表单：新增或更新部门 */

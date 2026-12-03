@@ -1,0 +1,10 @@
+.env
+.env.*
+.git/
+**/target/
+*.log
+**/*.log
+upload/
+updates/
+.idea/
+*.iml

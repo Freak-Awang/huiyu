@@ -14,7 +14,7 @@ services:
     volumes:
       - mysql-data:/var/lib/mysql
       - ./mysql-init/00-users.sh:/docker-entrypoint-initdb.d/00-users.sh:ro
-      - ../im-backend/sql/schema.sql:/docker-entrypoint-initdb.d/schema.sql
+      - ../im-backend/sql/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
     command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
     healthcheck:
       test: ["CMD-SHELL", "mysqladmin ping -h localhost -p\"$${MYSQL_ROOT_PASSWORD}\""]
@@ -89,10 +89,13 @@ services:
       BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
       P2P_FILE_TRANSFER_ENABLED: ${P2P_FILE_TRANSFER_ENABLED:-true}
       FILE_STORAGE: minio
+      UPDATE_STORAGE_PATH: /app/updates
       MINIO_ENDPOINT: http://minio:9000
-      MINIO_BUCKET: im-files
+      MINIO_BUCKET: ${MINIO_BUCKET:-im-files}
       MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:?set MINIO_ACCESS_KEY in .env}
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:?set MINIO_SECRET_KEY in .env}
+    volumes:
+      - updates-data:/app/updates
     depends_on:
       mysql:
         condition: service_healthy
@@ -115,7 +118,7 @@ services:
       - "127.0.0.1:${DEV_NGINX_PORT:-8088}:80"
     volumes:
       - ./nginx/nginx.dev.conf:/etc/nginx/nginx.conf:ro
-      - ../im-admin/dist:/usr/share/nginx/html/admin
+      - ../im-admin/dist:/usr/share/nginx/html/admin:ro
     depends_on:
       backend:
         condition: service_healthy
@@ -124,3 +127,4 @@ services:
 volumes:
   mysql-data:
   minio-data:
+  updates-data:

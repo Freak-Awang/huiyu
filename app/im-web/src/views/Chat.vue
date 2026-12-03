@@ -3584,7 +3584,12 @@ function messageMentionsCurrentUser(message: Message) {
 
 // 通过 Electron 主进程显示桌面通知。
 async function showDesktopNotification(title: string, body: string, conversationId: string) {
-  await window.imDesktop?.showMessageNotification?.({ title, body, conversationId }).catch(() => false)
+  await window.imDesktop?.showMessageNotification?.({
+    title,
+    body,
+    conversationId,
+    silent: !settingsStore.notification.sound,
+  }).catch(() => false)
 }
 
 // 创建群聊弹窗
@@ -3795,6 +3800,7 @@ watch(
 )
 
 watch(() => authStore.token, () => {
+  p2pTransferStore.attachSocket(null)
   wsManager?.disconnect()
   unbindPresence?.()
   unbindPresence = undefined

@@ -8,6 +8,7 @@ import com.im.common.exception.BusinessException;
 import com.im.server.mapper.UserSettingsMapper;
 import com.im.server.service.UserSettingsService;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -42,8 +43,9 @@ public class UserSettingsServiceImpl implements UserSettingsService {
     @Override
     @Transactional
     public UserSettingsVO saveSettings(Long userId, UserSettingsVO settings) {
-        UserSettingsVO merged = mergeSettings(settings);
         ImUserSettings entity = selectByUserId(userId);
+        UserSettingsVO baseline = entity != null ? buildSettings(entity) : defaultSettings();
+        UserSettingsVO merged = mergeSettings(baseline, settings);
         LocalDateTime now = LocalDateTime.now();
         if (entity == null) {
             entity = new ImUserSettings();
@@ -55,7 +57,18 @@ public class UserSettingsServiceImpl implements UserSettingsService {
         entity.setUpdateTime(now);
 
         if (entity.getId() == null) {
-            userSettingsMapper.insert(entity);
+            try {
+                userSettingsMapper.insert(entity);
+            } catch (DuplicateKeyException e) {
+                ImUserSettings existing = selectByUserId(userId);
+                if (existing == null) {
+                    throw e;
+                }
+                existing.setGeneralSettings(entity.getGeneralSettings());
+                existing.setNotificationSettings(entity.getNotificationSettings());
+                existing.setUpdateTime(now);
+                userSettingsMapper.updateById(existing);
+            }
         } else {
             userSettingsMapper.updateById(entity);
         }
@@ -78,10 +91,14 @@ public class UserSettingsServiceImpl implements UserSettingsService {
         return settings;
     }
 
-    private UserSettingsVO mergeSettings(UserSettingsVO input) {
+    private UserSettingsVO mergeSettings(UserSettingsVO baseline, UserSettingsVO input) {
         UserSettingsVO merged = new UserSettingsVO();
-        merged.setGeneral(mergeGeneral(input != null ? input.getGeneral() : null));
-        merged.setNotification(mergeNotification(input != null ? input.getNotification() : null));
+        UserSettingsVO.GeneralSettings baseGeneral = baseline != null && baseline.getGeneral() != null
+                ? baseline.getGeneral() : defaultGeneral();
+        UserSettingsVO.NotificationSettings baseNotification = baseline != null && baseline.getNotification() != null
+                ? baseline.getNotification() : defaultNotification();
+        merged.setGeneral(mergeGeneral(baseGeneral, input != null ? input.getGeneral() : null));
+        merged.setNotification(mergeNotification(baseNotification, input != null ? input.getNotification() : null));
         return merged;
     }
 
@@ -112,7 +129,16 @@ public class UserSettingsServiceImpl implements UserSettingsService {
     }
 
     private UserSettingsVO.GeneralSettings mergeGeneral(UserSettingsVO.GeneralSettings input) {
-        UserSettingsVO.GeneralSettings merged = defaultGeneral();
+        return mergeGeneral(defaultGeneral(), input);
+    }
+
+    private UserSettingsVO.GeneralSettings mergeGeneral(
+            UserSettingsVO.GeneralSettings base, UserSettingsVO.GeneralSettings input) {
+        UserSettingsVO.GeneralSettings merged = new UserSettingsVO.GeneralSettings();
+        merged.setTheme(base.getTheme());
+        merged.setSendShortcut(base.getSendShortcut());
+        merged.setCloseBehavior(base.getCloseBehavior());
+        merged.setCompactMode(base.getCompactMode());
         if (input == null) {
             return merged;
         }
@@ -141,7 +167,17 @@ public class UserSettingsServiceImpl implements UserSettingsService {
     }
 
     private UserSettingsVO.NotificationSettings mergeNotification(UserSettingsVO.NotificationSettings input) {
-        UserSettingsVO.NotificationSettings merged = defaultNotification();
+        return mergeNotification(defaultNotification(), input);
+    }
+
+    private UserSettingsVO.NotificationSettings mergeNotification(
+            UserSettingsVO.NotificationSettings base, UserSettingsVO.NotificationSettings input) {
+        UserSettingsVO.NotificationSettings merged = new UserSettingsVO.NotificationSettings();
+        merged.setDesktop(base.getDesktop());
+        merged.setSound(base.getSound());
+        merged.setShowPreview(base.getShowPreview());
+        merged.setMentionOnly(base.getMentionOnly());
+        merged.setDoNotDisturb(base.getDoNotDisturb());
         if (input == null) {
             return merged;
         }

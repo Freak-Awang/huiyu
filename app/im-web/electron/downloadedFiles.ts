@@ -1,8 +1,10 @@
 import { app, dialog, ipcMain, shell } from 'electron'
 import type { BrowserWindow, IpcMainInvokeEvent } from 'electron'
 import { createHash, randomUUID } from 'node:crypto'
-import { copyFile, mkdir, readFile, rename, stat, writeFile, rm } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { createReadStream } from 'node:fs'
+import { copyFile, lstat, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
+import { DANGEROUS_FILE_OPEN_ERROR, isDangerousExecutablePath, writeMarkOfTheWeb } from './fileOpenSafety.js'
 
 export interface DownloadedFile { fileId: string; name: string; size: number; sha256: string }
 interface Record extends DownloadedFile { path: string }
@@ -17,13 +19,33 @@ async function load(userId: string, fileId: string): Promise<Record | null> {
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error }
 }
 
+async function assertSafeLocalFile(file: Record): Promise<boolean> {
+  try {
+    const info = await lstat(file.path)
+    if (info.isSymbolicLink() || !info.isFile() || info.size !== file.size) return false
+    const canonical = await realpath(file.path)
+    const expected = resolve(file.path)
+    if (process.platform === 'win32'
+      ? canonical.toLowerCase() !== expected.toLowerCase()
+      : canonical !== expected) return false
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function verifyFileSha256(filePath: string, expectedSha256: string): Promise<boolean> {
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(filePath)) hash.update(chunk)
+  return hash.digest('hex') === expectedSha256.toLowerCase()
+}
+
 export async function savedFile(userId: string, fileId: string): Promise<DownloadedFile | null> {
   const file = await load(userId, fileId)
   if (!file) return null
-  try {
-    const info = await stat(file.path)
-    return info.isFile() && info.size === file.size ? { fileId, name: file.name, size: file.size, sha256: file.sha256 } : null
-  } catch { return null }
+  return await assertSafeLocalFile(file)
+    ? { fileId, name: file.name, size: file.size, sha256: file.sha256 }
+    : null
 }
 
 export async function saveDownloadedFile(userId: string, file: DownloadedFile, bytes: ArrayBuffer, directory: string) {
@@ -41,6 +63,7 @@ export async function saveDownloadedFile(userId: string, file: DownloadedFile, b
   try {
     await writeFile(temporary, new Uint8Array(bytes), { flag: 'wx' })
     await rename(temporary, path)
+    await writeMarkOfTheWeb(path)
     await writeFile(ledgerTemporary, JSON.stringify({ ...file, path }), { flag: 'wx', mode: 0o600 })
     await rename(ledgerTemporary, ledger)
   } finally {
@@ -52,16 +75,25 @@ export async function saveDownloadedFile(userId: string, file: DownloadedFile, b
 
 export async function downloadedFileAction(userId: string, fileId: string, action: string, parent?: BrowserWindow | null) {
   const file = await load(userId, fileId)
-  if (!file || !await savedFile(userId, fileId)) throw new Error('本机文件已移动或删除，请重新下载')
+  if (!file || !await assertSafeLocalFile(file)) throw new Error('本机文件已移动或删除，请重新下载')
   if (action === 'open') {
+    if (!await verifyFileSha256(file.path, file.sha256)) throw new Error('本机文件已被修改，请重新下载')
+    if (isDangerousExecutablePath(file.path)) {
+      shell.showItemInFolder(file.path)
+      throw new Error(DANGEROUS_FILE_OPEN_ERROR)
+    }
     const error = await shell.openPath(file.path)
     if (error) throw new Error(error)
   } else if (action === 'reveal') shell.showItemInFolder(file.path)
   else if (action === 'saveAs') {
     if (!parent) throw new Error('应用窗口不可用')
+    if (!await verifyFileSha256(file.path, file.sha256)) throw new Error('本机文件已被修改，请重新下载')
     const result = await dialog.showSaveDialog(parent, { title: '文件另存为', defaultPath: file.name })
     if (result.canceled || !result.filePath) return false
-    if (result.filePath !== file.path) await copyFile(file.path, result.filePath)
+    const samePath = process.platform === 'win32'
+      ? resolve(result.filePath).toLowerCase() === resolve(file.path).toLowerCase()
+      : resolve(result.filePath) === resolve(file.path)
+    if (!samePath) await copyFile(file.path, result.filePath)
   } else throw new Error('不支持的文件操作')
   return true
 }

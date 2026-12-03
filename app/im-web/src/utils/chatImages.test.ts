@@ -1,5 +1,5 @@
 import { beforeEach, afterEach, expect, it, vi } from 'vitest'
-import { readChatImage } from './chatImages'
+import { imageSource, readChatImage } from './chatImages'
 import { downloadFileBlob } from '../api/file'
 import { readLocalAttachment, writeLocalAttachment } from './localAttachments'
 
@@ -30,4 +30,22 @@ it('opens an image locally after expiry and isolates another account with the sa
   expect(downloadFileBlob).toHaveBeenCalledTimes(1)
   account = '12'
   await expect(readChatImage('7')).rejects.toMatchObject({ response: { status: 410 } })
+})
+
+it('never passes untrusted file:// or external http(s):// image URLs through as fallback', () => {
+  expect(imageSource(JSON.stringify({ url: 'file://attacker/share/x.png' }))).toEqual({
+    fileId: '',
+    fallback: '',
+    expiresAt: undefined,
+  })
+  expect(imageSource(JSON.stringify({ url: 'https://evil.example/track.png' }))).toEqual({
+    fileId: '',
+    fallback: '',
+    expiresAt: undefined,
+  })
+  expect(imageSource(JSON.stringify({ fileId: '42', url: 'https://evil.example/track.png' }))).toEqual({
+    fileId: '42',
+    fallback: '',
+    expiresAt: undefined,
+  })
 })

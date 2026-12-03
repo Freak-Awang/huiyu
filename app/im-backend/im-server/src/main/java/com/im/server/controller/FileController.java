@@ -95,7 +95,12 @@ public class FileController {
         Long userId = getCurrentUserId();
         ImFile result = fileUploadService.uploadAvatarFile(file, userId);
 
-        userService.updateAvatar(userId, "/api/files/download/" + result.getId());
+        try {
+            userService.updateAvatar(userId, "/api/files/download/" + result.getId());
+        } catch (RuntimeException e) {
+            fileUploadService.discardStoredFileQuietly(result);
+            throw e;
+        }
 
         return Result.success(toFileVO(result));
     }

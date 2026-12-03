@@ -62,10 +62,22 @@ function display(key: string, blob: Blob) {
   if (!urls.has(key)) urls.set(key, URL.createObjectURL(blob))
 }
 
+function isSafeStaticAvatarSource(source: string): boolean {
+  const trimmed = source.trim()
+  if (!trimmed) return false
+  if (trimmed.startsWith('blob:')) return true
+  if (/^data:image\/(png|jpeg|webp|gif|svg\+xml)(;charset=[^;,]+)?(;base64)?,/i.test(trimmed)) return true
+  // Only permit app-local relative asset paths; reject external http(s):, file:, and protocol-relative URLs.
+  return (trimmed.startsWith('./') || trimmed.startsWith('/assets/'))
+    && !trimmed.startsWith('//')
+    && !trimmed.includes('..')
+    && !trimmed.includes('\\')
+}
+
 // Called during render. Loading and storage are shared by every surface that displays the version.
 export function localAvatarUrl(source = ''): string {
   const id = versionId(source)
-  if (!id) return source
+  if (!id) return isSafeStaticAvatarSource(source) ? source : ''
   const scope = avatarScope()
   if (!scope) return ''
   const key = scope + ':' + id

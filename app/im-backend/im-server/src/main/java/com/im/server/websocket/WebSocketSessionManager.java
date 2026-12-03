@@ -126,6 +126,7 @@ public class WebSocketSessionManager {
      * WebSocket 规范要求同一 session 的消息必须串行发送，否则可能帧乱序。
      */
     public void sendToSession(WebSocketSession session, String message) {
+        boolean closeOnError = false;
         synchronized (session) {
             try {
                 if (session.isOpen()) {
@@ -133,8 +134,16 @@ public class WebSocketSessionManager {
                 }
             } catch (IOException | IllegalStateException e) {
                 log.error("Failed to send message to session={}", session.getId(), e);
-                try { session.close(org.springframework.web.socket.CloseStatus.SERVER_ERROR); }
-                catch (IOException closeError) { log.warn("Failed to close unwritable session={}", session.getId(), closeError); }
+                closeOnError = true;
+            }
+        }
+        // Close outside synchronized(session) so synchronous Tomcat afterConnectionClosed
+        // cannot acquire other locks (e.g. P2pTransferRegistry.controlLock) while holding session.
+        if (closeOnError) {
+            try {
+                session.close(org.springframework.web.socket.CloseStatus.SERVER_ERROR);
+            } catch (IOException closeError) {
+                log.warn("Failed to close unwritable session={}", session.getId(), closeError);
             }
         }
     }

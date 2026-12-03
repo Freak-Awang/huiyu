@@ -132,7 +132,19 @@ public class AuthServiceImpl implements AuthService {
     public LoginResponse refresh(String token) {
         AuthenticatedUser currentUser = tokenAuthenticationService.authenticate(token);
         SysUser user = userMapper.selectById(currentUser.userId());
-        revoke(token);
+        if (user == null || !Integer.valueOf(1).equals(user.getStatus())) {
+            throw new BusinessException(401, "账号已被禁用或不存在");
+        }
+        // Atomically claim token revocation so concurrent refresh requests cannot mint multiple tokens.
+        Boolean claimed = redisTemplate.opsForValue().setIfAbsent(
+                tokenAuthenticationService.revocationKey(token),
+                "1",
+                Duration.ofDays(7).toMillis(),
+                TimeUnit.MILLISECONDS
+        );
+        if (Boolean.FALSE.equals(claimed)) {
+            throw new BusinessException(401, "Token 已失效，请重新登录");
+        }
         String newToken = jwtUtil.generateToken(
                 user.getId(),
                 user.getUsername(),

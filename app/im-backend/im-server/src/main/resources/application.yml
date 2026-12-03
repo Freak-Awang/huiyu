@@ -25,6 +25,10 @@ spring:
     baseline-on-migrate: true
     baseline-version: 20260726
     locations: classpath:db/migration
+  task:
+    scheduling:
+      pool:
+        size: 4
 
 mybatis-plus:
   configuration:

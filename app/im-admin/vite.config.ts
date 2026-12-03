@@ -11,6 +11,14 @@ import { ElementPlusResolver } from 'unplugin-vue-components/resolvers'
 
 export default defineConfig({
   base: '/admin/',
+  server: {
+    proxy: {
+      '/api': {
+        target: process.env.VITE_DEV_PROXY_TARGET || 'http://127.0.0.1:8080',
+        changeOrigin: true,
+      },
+    },
+  },
   plugins: [
     vue(),
     // 自动导入 Element Plus 组件与 API，减少样板代码

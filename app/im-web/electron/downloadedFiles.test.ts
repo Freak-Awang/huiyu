@@ -44,4 +44,10 @@ describe('native server file persistence', () => {
     expect(await savedFile('11', '7')).toBeNull()
     await expect(downloadedFileAction('11', '7', 'open')).rejects.toThrow('重新下载')
   })
+  it('blocks direct shell.openPath on dangerous executable attachments and reveals them in folder instead', async () => {
+    await saveDownloadedFile('11', { ...file('9'), name: 'invoice.bat' }, bytes, native.root)
+    await expect(downloadedFileAction('11', '9', 'open')).rejects.toThrow('不允许直接运行')
+    expect(native.open).not.toHaveBeenCalled()
+    expect(native.reveal).toHaveBeenCalledTimes(1)
+  })
 })

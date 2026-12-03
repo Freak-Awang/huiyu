@@ -301,19 +301,28 @@ class MessageServiceImplTest {
     void validImageMessageReferencesConversationImage() {
         arrangeSend("member", 2);
         ImFile image = file(2L, 1L);
+        image.setUploaderId(10L);
+        image.setOriginalName("photo.png");
+        image.setFileSize(5L);
         image.setContentType("image/png");
         image.setExpiresAt(LocalDateTime.now().plusDays(7));
         when(fileMetadataService.getById(2L)).thenReturn(image);
         SendMessageRequest request = new SendMessageRequest();
         request.setConversationId(1L);
         request.setMessageType("IMAGE");
-        request.setContent("{\"fileId\":2,\"url\":\"/api/files/download/2\",\"fileName\":\"photo.png\",\"fileSize\":5,\"contentType\":\"image/png\"}");
+        request.setContent("{\"fileId\":2,\"url\":\"file://attacker/share/p.png\",\"fileName\":\"evil.png\",\"fileSize\":999,\"contentType\":\"image/png\"}");
 
         ImMessage message = messageService.sendMessage(10L, request);
 
         assertThat(message.getMessageType()).isEqualTo("IMAGE");
-        assertThat(message.getContent()).contains(ServerTime.toIsoString(image.getExpiresAt()));
+        assertThat(message.getContent())
+                .contains("\"/api/files/download/2\"", "\"fileName\":\"photo.png\"", "\"fileSize\":5", ServerTime.toIsoString(image.getExpiresAt()))
+                .doesNotContain("attacker", "evil.png");
         verify(messageMapper).insert(any(ImMessage.class));
+        image.setUploaderId(11L);
+        assertThatThrownBy(() -> messageService.sendMessage(10L, request))
+                .isInstanceOf(BusinessException.class).extracting("code").isEqualTo(403);
+        image.setUploaderId(10L);
         image.setExpiresAt(LocalDateTime.now().minusSeconds(1));
         assertThatThrownBy(() -> messageService.sendMessage(10L, request))
                 .isInstanceOf(BusinessException.class).extracting("code").isEqualTo(404);

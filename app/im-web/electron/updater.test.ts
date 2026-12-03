@@ -144,6 +144,16 @@ describe('main updater', () => {
     expect((await call('update:check-now')).status).toBe('failed')
     expect(mocks.instances[0].quitAndInstall).not.toHaveBeenCalled()
   })
+  it('rejects untrusted update server origins in packaged mode', async () => {
+    const result = await call('update:init', { serverOrigin: 'https://evil.example', token: 'test-session' })
+    expect(result.success).toBe(false)
+    expect(result.error).toContain('不受信任')
+  })
+  it('fails closed when server provides a signature but no public key is installed', async () => {
+    response.data.downloadInfo.signature = 'rsa:AAAA'
+    expect((await call('update:check-now')).status).toBe('failed')
+    expect(mocks.instances[0].quitAndInstall).not.toHaveBeenCalled()
+  })
   it('checks IPC sender and registers each handler only once', () => {
     const size = mocks.handlers.size
     updaterModule.registerUpdateHandlers({ getMainWindow: () => null, assertSender: mocks.assert, prepareToInstall: mocks.prepare })

@@ -123,19 +123,17 @@ public class FileDownloadService {
         if (userId == null) {
             return false;
         }
+        // Conversation media strictly requires current membership; removed uploaders and non-member admins cannot bypass it.
+        if (imFile.getConversationId() != null) {
+            return conversationMemberMapper.selectOne(new LambdaQueryWrapper<ImConversationMember>()
+                    .eq(ImConversationMember::getConversationId, imFile.getConversationId())
+                    .eq(ImConversationMember::getUserId, userId)) != null;
+        }
         if (userId.equals(imFile.getUploaderId())) {
             return true;
         }
         SysUser user = userMapper.selectById(userId);
-        if (user != null && "admin".equalsIgnoreCase(user.getRole())) {
-            return true;
-        }
-        if (imFile.getConversationId() == null) {
-            return false;
-        }
-        return conversationMemberMapper.selectOne(new LambdaQueryWrapper<ImConversationMember>()
-                .eq(ImConversationMember::getConversationId, imFile.getConversationId())
-                .eq(ImConversationMember::getUserId, userId)) != null;
+        return user != null && "admin".equalsIgnoreCase(user.getRole());
     }
 
     private boolean isPublicStandaloneFile(ImFile imFile) {

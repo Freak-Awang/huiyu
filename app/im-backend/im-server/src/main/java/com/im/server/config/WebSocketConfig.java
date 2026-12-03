@@ -2,10 +2,12 @@ package com.im.server.config;
 
 import com.im.server.websocket.ImWebSocketHandler;
 import com.im.server.websocket.WebSocketHandshakeInterceptor;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.socket.config.annotation.EnableWebSocket;
 import org.springframework.web.socket.config.annotation.WebSocketConfigurer;
 import org.springframework.web.socket.config.annotation.WebSocketHandlerRegistry;
+import org.springframework.web.socket.server.standard.ServletServerContainerFactoryBean;
 
 /**
  * WebSocket 配置。
@@ -40,5 +42,16 @@ public class WebSocketConfig implements WebSocketConfigurer {
         registry.addHandler(handler, "/ws/im")
                 .addInterceptors(interceptor)
                 .setAllowedOrigins("*");
+    }
+
+    /**
+     * 提升 WebSocket 文本/二进制帧缓冲区上限，避免 60KB 文本消息或 64KB P2P SDP 信令触发 Tomcat 8KB 默认上限（1009 TOO_BIG）。
+     */
+    @Bean
+    public ServletServerContainerFactoryBean createWebSocketContainer() {
+        ServletServerContainerFactoryBean container = new ServletServerContainerFactoryBean();
+        container.setMaxTextMessageBufferSize(131_072);
+        container.setMaxBinaryMessageBufferSize(131_072);
+        return container;
     }
 }

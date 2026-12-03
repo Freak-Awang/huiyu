@@ -1,6 +1,7 @@
 package com.im.server.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -11,6 +12,7 @@ import com.im.common.exception.BusinessException;
 import com.im.common.result.PageResult;
 import com.im.server.mapper.DeptMapper;
 import com.im.server.mapper.UserMapper;
+import com.im.server.service.FileRetentionService;
 import com.im.server.service.UserService;
 import com.im.server.websocket.WebSocketSessionManager;
 import org.slf4j.Logger;
@@ -18,10 +20,13 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * 用户服务实现：处理用户资料维护、密码管理、账号禁用及用户变更广播。
@@ -48,6 +53,9 @@ public class UserServiceImpl implements UserService {
 
     @Autowired
     private ObjectMapper objectMapper;
+
+    @Autowired(required = false)
+    private FileRetentionService fileRetentionService;
 
     @Override
     public SysUser getById(Long id) {
@@ -77,7 +85,7 @@ public class UserServiceImpl implements UserService {
 
     @Override
     public List<UserProfileVO> listProfilesByDeptId(Long deptId) {
-        return listByDeptId(deptId).stream().map(this::toProfileVO).toList();
+        return toProfileVOList(listByDeptId(deptId));
     }
 
     @Override
@@ -104,7 +112,7 @@ public class UserServiceImpl implements UserService {
     @Override
     public PageResult<UserProfileVO> pageProfiles(String keyword, Integer status, int page, int pageSize) {
         PageResult<SysUser> result = pageUsers(keyword, status, page, pageSize);
-        List<UserProfileVO> profiles = result.getData().stream().map(this::toProfileVO).toList();
+        List<UserProfileVO> profiles = toProfileVOList(result.getData());
         return PageResult.success(profiles, result.getTotal(), result.getPage(), result.getPageSize());
     }
 
@@ -128,10 +136,22 @@ public class UserServiceImpl implements UserService {
     @Override
     public SysUser update(SysUser user) {
         SysUser current = getById(user.getId());
+        boolean wasActiveAdmin = "admin".equalsIgnoreCase(current.getRole()) && Integer.valueOf(1).equals(current.getStatus());
+        boolean willLoseAdmin = (user.getRole() != null && !"admin".equalsIgnoreCase(user.getRole()))
+                || (user.getStatus() != null && !Integer.valueOf(1).equals(user.getStatus()));
+        if (wasActiveAdmin && willLoseAdmin) {
+            assertNotLastActiveAdmin(current.getId());
+        }
         user.setUpdateTime(LocalDateTime.now());
         user.setPassword(null);
         user.setTokenVersion((current.getTokenVersion() != null ? current.getTokenVersion() : 0) + 1);
         userMapper.updateById(user);
+        if (user.getDeptId() == null && current.getDeptId() != null) {
+            // Allow admins to unassign a user's department despite MyBatis-Plus default NOT_NULL update strategy.
+            userMapper.update(null, new LambdaUpdateWrapper<SysUser>()
+                    .eq(SysUser::getId, user.getId())
+                    .set(SysUser::getDeptId, null));
+        }
         SysUser saved = getById(user.getId());
         sessionManager.closeSessionsForUser(saved.getId());
         notifyUserUpdated(saved);
@@ -146,12 +166,25 @@ public class UserServiceImpl implements UserService {
     @Override
     public void delete(Long id) {
         SysUser user = getById(id);
+        if ("admin".equalsIgnoreCase(user.getRole()) && Integer.valueOf(1).equals(user.getStatus())) {
+            assertNotLastActiveAdmin(user.getId());
+        }
         user.setStatus(0);
         user.setTokenVersion((user.getTokenVersion() != null ? user.getTokenVersion() : 0) + 1);
         user.setUpdateTime(LocalDateTime.now());
         userMapper.updateById(user);
         sessionManager.closeSessionsForUser(id);
         notifyUserUpdated(user);
+    }
+
+    private void assertNotLastActiveAdmin(Long excludingUserId) {
+        Long remainingAdmins = userMapper.selectCount(new LambdaQueryWrapper<SysUser>()
+                .eq(SysUser::getRole, "admin")
+                .eq(SysUser::getStatus, 1)
+                .ne(SysUser::getId, excludingUserId));
+        if (remainingAdmins == null || remainingAdmins <= 0) {
+            throw new BusinessException(409, "不能禁用或降级最后一个启用的管理员账号");
+        }
     }
 
     @Override
@@ -193,12 +226,21 @@ public class UserServiceImpl implements UserService {
     @Override
     public UserProfileVO updateProfile(Long userId, String nickname, String email, String phone, String signature) {
         SysUser user = getById(userId);
+        String normalizedSignature = normalizeSignature(signature);
+        LocalDateTime now = LocalDateTime.now();
         user.setNickname(nickname);
         user.setEmail(email);
         user.setPhone(phone);
-        user.setSignature(normalizeSignature(signature));
-        user.setUpdateTime(LocalDateTime.now());
-        userMapper.updateById(user);
+        user.setSignature(normalizedSignature);
+        user.setUpdateTime(now);
+        // Use LambdaUpdateWrapper so clearing signature/email/phone to null persists in MySQL.
+        userMapper.update(null, new LambdaUpdateWrapper<SysUser>()
+                .eq(SysUser::getId, userId)
+                .set(SysUser::getNickname, nickname)
+                .set(SysUser::getEmail, email)
+                .set(SysUser::getPhone, phone)
+                .set(SysUser::getSignature, normalizedSignature)
+                .set(SysUser::getUpdateTime, now));
         notifyUserUpdated(user);
         return toProfileVO(user);
     }
@@ -206,11 +248,51 @@ public class UserServiceImpl implements UserService {
     @Override
     public UserProfileVO updateAvatar(Long userId, String avatar) {
         SysUser user = getById(userId);
+        String previousAvatar = user.getAvatar();
+        LocalDateTime now = LocalDateTime.now();
         user.setAvatar(avatar);
-        user.setUpdateTime(LocalDateTime.now());
-        userMapper.updateById(user);
+        user.setUpdateTime(now);
+        userMapper.update(null, new LambdaUpdateWrapper<SysUser>()
+                .eq(SysUser::getId, userId)
+                .set(SysUser::getAvatar, avatar)
+                .set(SysUser::getUpdateTime, now));
+        if (!Objects.equals(previousAvatar, avatar)) {
+            retireAvatarAfterCommit(previousAvatar);
+        }
         notifyUserUpdated(user);
         return toProfileVO(user);
+    }
+
+    private void retireAvatarAfterCommit(String avatarPath) {
+        if (fileRetentionService == null || !StringUtils.hasText(avatarPath)) {
+            return;
+        }
+        String prefix = "/api/files/download/";
+        if (!avatarPath.startsWith(prefix)) {
+            return;
+        }
+        String rawId = avatarPath.substring(prefix.length()).trim();
+        if (!rawId.matches("\\d+")) {
+            return;
+        }
+        Long previousFileId = Long.parseLong(rawId);
+        Runnable retire = () -> {
+            try {
+                fileRetentionService.retireFile(previousFileId);
+            } catch (Exception e) {
+                log.warn("Failed to retire previous user avatar fileId={}", previousFileId, e);
+            }
+        };
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    retire.run();
+                }
+            });
+        } else {
+            retire.run();
+        }
     }
 
     private String normalizeSignature(String signature) {
@@ -227,7 +309,37 @@ public class UserServiceImpl implements UserService {
         return trimmed;
     }
 
+    private List<UserProfileVO> toProfileVOList(List<SysUser> users) {
+        if (users == null || users.isEmpty()) {
+            return List.of();
+        }
+        java.util.Set<Long> deptIds = users.stream()
+                .map(SysUser::getDeptId)
+                .filter(Objects::nonNull)
+                .collect(java.util.stream.Collectors.toSet());
+        java.util.Map<Long, String> deptNames = java.util.Collections.emptyMap();
+        if (!deptIds.isEmpty()) {
+            List<SysDept> depts = deptMapper.selectBatchIds(deptIds);
+            if (depts != null) {
+                deptNames = depts.stream()
+                        .filter(d -> d.getId() != null && d.getName() != null)
+                        .collect(java.util.stream.Collectors.toMap(SysDept::getId, SysDept::getName, (a, b) -> a));
+            }
+        }
+        java.util.Map<Long, String> finalDeptNames = deptNames;
+        return users.stream().map(user -> toProfileVO(user, finalDeptNames.get(user.getDeptId()))).toList();
+    }
+
     private UserProfileVO toProfileVO(SysUser user) {
+        String deptName = null;
+        if (user.getDeptId() != null) {
+            SysDept dept = deptMapper.selectById(user.getDeptId());
+            deptName = dept != null ? dept.getName() : null;
+        }
+        return toProfileVO(user, deptName);
+    }
+
+    private UserProfileVO toProfileVO(SysUser user, String deptName) {
         UserProfileVO profile = new UserProfileVO();
         profile.setUserId(user.getId());
         profile.setUsername(user.getUsername());
@@ -240,10 +352,7 @@ public class UserServiceImpl implements UserService {
         profile.setRole(user.getRole());
         profile.setStatus(user.getStatus());
         profile.setUpdatedAt(user.getUpdateTime());
-        if (user.getDeptId() != null) {
-            SysDept dept = deptMapper.selectById(user.getDeptId());
-            profile.setDeptName(dept != null ? dept.getName() : null);
-        }
+        profile.setDeptName(deptName);
         return profile;
     }
 

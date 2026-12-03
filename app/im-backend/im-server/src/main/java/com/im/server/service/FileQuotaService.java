@@ -41,7 +41,7 @@ public class FileQuotaService {
         }
         long available = value(fileMapper.sumAvailableBytesByUploader(userId));
         long quota = properties.getUserQuotaBytes();
-        if (quota <= 0 || incomingBytes <= 0 || incomingBytes > quota
+        if (quota <= 0 || incomingBytes < 0 || incomingBytes > quota
                 || available > quota - incomingBytes) {
             throw new BusinessException(413, "User storage quota exceeded");
         }

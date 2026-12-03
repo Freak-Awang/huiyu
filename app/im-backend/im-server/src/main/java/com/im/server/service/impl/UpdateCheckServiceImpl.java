@@ -31,6 +31,8 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * 客户端更新检查服务实现。
@@ -44,6 +46,10 @@ public class UpdateCheckServiceImpl implements UpdateCheckService {
 
     private static final Logger log = LoggerFactory.getLogger(UpdateCheckServiceImpl.class);
     private static final String DEFAULT_CHANNEL = "stable";
+    private static final Pattern CHANNEL_PATTERN = Pattern.compile("^[a-z0-9-]{1,20}$");
+    private static final Set<String> ALLOWED_EVENT_TYPES = Set.of(
+            "check", "download_success", "download_failed", "install_success", "install_failed", "rollback"
+    );
 
     @Autowired
     private AppVersionMapper versionMapper;
@@ -66,10 +72,13 @@ public class UpdateCheckServiceImpl implements UpdateCheckService {
         if (!StringUtils.hasText(deviceId) || deviceId.length() > 64) {
             throw new BusinessException("设备标识缺失或非法");
         }
-        if (!StringUtils.hasText(clientVersion)) {
-            throw new BusinessException("客户端版本号缺失");
+        if (!StringUtils.hasText(clientVersion) || clientVersion.length() > 20) {
+            throw new BusinessException("客户端版本号缺失或非法");
         }
-        String normalizedChannel = StringUtils.hasText(channel) ? channel : DEFAULT_CHANNEL;
+        String normalizedChannel = StringUtils.hasText(channel) ? channel.trim() : DEFAULT_CHANNEL;
+        if (!CHANNEL_PATTERN.matcher(normalizedChannel).matches()) {
+            throw new BusinessException("更新渠道非法");
+        }
         int build = clientBuild != null ? clientBuild : 0;
 
         // 防刷：单设备检测小于最小间隔时直接返回无更新（不刷新检查时间，默认 0 不启用）
@@ -119,13 +128,22 @@ public class UpdateCheckServiceImpl implements UpdateCheckService {
 
     @Override
     public void recordUpdateResult(UpdateReportRequest request, Long userId) {
-        if (request == null || !StringUtils.hasText(request.getDeviceId())) {
-            throw new BusinessException("设备标识缺失");
+        if (request == null || !StringUtils.hasText(request.getDeviceId()) || request.getDeviceId().length() > 64) {
+            throw new BusinessException("设备标识缺失或非法");
         }
-        if (!StringUtils.hasText(request.getEventType())) {
-            throw new BusinessException("事件类型缺失");
+        if (!StringUtils.hasText(request.getEventType()) || !ALLOWED_EVENT_TYPES.contains(request.getEventType())) {
+            throw new BusinessException("非法的更新事件类型");
         }
-        String channel = StringUtils.hasText(request.getChannel()) ? request.getChannel() : DEFAULT_CHANNEL;
+        String channel = StringUtils.hasText(request.getChannel()) ? request.getChannel().trim() : DEFAULT_CHANNEL;
+        if (!CHANNEL_PATTERN.matcher(channel).matches()) {
+            throw new BusinessException("更新渠道非法");
+        }
+        if (StringUtils.hasText(request.getCurrentVersion()) && request.getCurrentVersion().length() > 20) {
+            throw new BusinessException("当前版本号格式非法");
+        }
+        if (StringUtils.hasText(request.getTargetVersion()) && request.getTargetVersion().length() > 20) {
+            throw new BusinessException("目标版本号格式非法");
+        }
         recordEvent(request.getDeviceId(), userId, request.getCurrentVersion(),
                 request.getTargetVersion(), request.getEventType(), request.getErrorMessage(), channel);
 
@@ -196,25 +214,32 @@ public class UpdateCheckServiceImpl implements UpdateCheckService {
     }
 
     /**
-     * 查询版本当前生效的灰度策略（启用状态且在时间窗内，取最新一条）。
+     * 查询版本最新启用中的灰度策略（不做时间窗 SQL 过滤，以便将“未配置策略”与“在生效时间窗外”区分开）。
      */
     private GrayStrategy findActiveStrategy(Long versionId) {
-        LocalDateTime now = LocalDateTime.now();
         return grayMapper.selectOne(new LambdaQueryWrapper<GrayStrategy>()
                 .eq(GrayStrategy::getVersionId, versionId)
                 .eq(GrayStrategy::getStatus, 1)
-                .le(GrayStrategy::getStartTime, now)
-                .and(wrapper -> wrapper.isNull(GrayStrategy::getEndTime).or().ge(GrayStrategy::getEndTime, now))
                 .orderByDesc(GrayStrategy::getId)
                 .last("LIMIT 1"));
     }
 
     /**
-     * 灰度命中检查：无策略或全量策略直接放行；
-     * 白名单策略比对设备 ID；灰度策略按设备 ID 的 MD5 哈希取模判定（一致性哈希，设备命中结果稳定）。
+     * 灰度命中检查：无策略视为全量放行；配置了策略时严格校验 [startTime, endTime] 生效窗口（窗外 fail-closed）；
+     * 白名单策略比对设备 ID；灰度策略按设备 ID 的 MD5 无符号哈希取模判定。
      */
     private boolean isDeviceInRollout(String deviceId, GrayStrategy strategy) {
-        if (strategy == null || GrayStrategy.TYPE_ALL.equals(strategy.getStrategyType())) {
+        if (strategy == null) {
+            return true;
+        }
+        LocalDateTime now = LocalDateTime.now();
+        if (strategy.getStartTime() != null && now.isBefore(strategy.getStartTime())) {
+            return false;
+        }
+        if (strategy.getEndTime() != null && now.isAfter(strategy.getEndTime())) {
+            return false;
+        }
+        if (GrayStrategy.TYPE_ALL.equals(strategy.getStrategyType())) {
             return true;
         }
         if (GrayStrategy.TYPE_WHITELIST.equals(strategy.getStrategyType())) {
@@ -225,7 +250,7 @@ public class UpdateCheckServiceImpl implements UpdateCheckService {
                     ? Math.max(0, Math.min(100, strategy.getGrayPercent())) : 100;
             return stableHashPercent(deviceId) < percent;
         }
-        return true;
+        return false;
     }
 
     /**
@@ -239,9 +264,9 @@ public class UpdateCheckServiceImpl implements UpdateCheckService {
             for (int i = 0; i < 8; i++) {
                 value = (value << 8) | (digest[i] & 0xFFL);
             }
-            return (int) (Math.abs(value) % 100);
+            return (int) Long.remainderUnsigned(value, 100L);
         } catch (Exception e) {
-            return Math.abs(deviceId.hashCode()) % 100;
+            return Integer.remainderUnsigned(deviceId.hashCode(), 100);
         }
     }
 

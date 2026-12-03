@@ -86,8 +86,22 @@ public class UpdateController {
      */
     private Long currentUserId() {
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
-        if (authentication != null && authentication.getPrincipal() instanceof AuthenticatedUser user) {
+        if (authentication == null) {
+            return null;
+        }
+        Object principal = authentication.getPrincipal();
+        if (principal instanceof AuthenticatedUser user) {
             return user.userId();
+        }
+        if (principal instanceof Long id) {
+            return id;
+        }
+        if (principal instanceof String text && text.matches("\\d+")) {
+            try {
+                return Long.parseLong(text);
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
         }
         return null;
     }

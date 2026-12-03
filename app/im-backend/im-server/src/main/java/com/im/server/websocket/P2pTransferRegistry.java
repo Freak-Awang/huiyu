@@ -24,6 +24,7 @@ public class P2pTransferRegistry {
     private final ConcurrentHashMap<String, Route> routes = new ConcurrentHashMap<>();
     private final LinkedHashMap<String, EndedRoute> endedRoutes = new LinkedHashMap<>();
     private final ReentrantLock controlLock = new ReentrantLock();
+    private final ThreadLocal<List<Runnable>> postUnlockActions = new ThreadLocal<>();
 
     // The existing online routing registry is process-local. All durable transitions and
     // route creation/forwarding use this lock, including transaction completion callbacks.
@@ -31,7 +32,49 @@ public class P2pTransferRegistry {
 
     public void controlled(Runnable action) {
         controlLock.lock();
-        try { action.run(); } finally { controlLock.unlock(); }
+        try {
+            action.run();
+        } finally {
+            unlockControl();
+        }
+    }
+
+    /**
+     * Enqueue outbound WebSocket I/O to execute strictly after controlLock is released,
+     * eliminating lock-order inversion with per-session WebSocket synchronization.
+     */
+    public void deferAfterUnlock(Runnable action) {
+        if (controlLock.isHeldByCurrentThread()) {
+            List<Runnable> queue = postUnlockActions.get();
+            if (queue == null) {
+                queue = new ArrayList<>();
+                postUnlockActions.set(queue);
+            }
+            queue.add(action);
+        } else {
+            action.run();
+        }
+    }
+
+    public void unlockControl() {
+        List<Runnable> toRun = null;
+        try {
+            if (controlLock.getHoldCount() == 1) {
+                toRun = postUnlockActions.get();
+                postUnlockActions.remove();
+            }
+        } finally {
+            controlLock.unlock();
+        }
+        if (toRun != null) {
+            for (Runnable action : toRun) {
+                try {
+                    action.run();
+                } catch (RuntimeException ignored) {
+                    // Best-effort post-unlock notification dispatch.
+                }
+            }
+        }
     }
 
     public int version(WebSocketSession session) {

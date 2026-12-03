@@ -2,8 +2,9 @@ import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { mkdir, open, stat, lstat, realpath, statfs, rename, rm, cp, readdir } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
-import { dirname, basename, join, resolve, relative, isAbsolute } from 'node:path'
+import { dirname, basename, extname, join, resolve, relative, isAbsolute } from 'node:path'
 import { assertP2pWriteBounds, resolveP2pEntryPath, safeP2pRelativePath } from './p2pReceiveSafety.js'
+import { writeMarkOfTheWeb } from './fileOpenSafety.js'
 import type { NativeTask as NativeP2pTask } from './p2pTaskStorage.js'
 
 export interface ReceiveManifest {
@@ -99,13 +100,16 @@ export async function checkDestination(parent: string, remaining: number) {
   if (disk.bavail * disk.bsize < remaining) throw new Error('磁盘空间不足，请释放空间或更换保存位置')
 }
 
-export async function uniqueResultPath(path: string) {
+export async function uniqueResultPath(path: string, isFolder = false) {
   if (!await pathExists(path)) return path
   const root = dirname(path); const name = basename(path)
-  for (let suffix = 1; ; suffix++) {
-    const candidate = join(root, `${name} (${suffix})`)
+  const ext = isFolder ? '' : extname(name)
+  const stem = ext && name.length > ext.length ? name.slice(0, -ext.length) : name
+  for (let suffix = 1; suffix <= 10_000; suffix++) {
+    const candidate = join(root, ext ? `${stem} (${suffix})${ext}` : `${name} (${suffix})`)
     if (!await pathExists(candidate)) return candidate
   }
+  throw new Error('目标目录存在过多同名文件，请更换保存位置')
 }
 
 export async function hashPath(path: string, progress?: (bytes: number) => void, start = 0, end?: number) {
@@ -318,13 +322,14 @@ export class P2pReceiver {
       await this.safeDestination()
       if (!await verifyResult(this.task, this.task.temporaryPath!, (event) => this.report(event.phase, event.processedBytes, event.totalBytes))) throw new Error('提交前文件校验失败，请重试')
       this.assertRunning()
-      this.task.localPath = await uniqueResultPath(this.task.localPath!)
+      this.task.localPath = await uniqueResultPath(this.task.localPath!, this.task.kind === 'folder')
       this.task.status = 'committing'
       this.task.commitIntent = { temporaryPath: this.task.temporaryPath!, finalPath: this.task.localPath }
       await this.persist()
       this.assertRunning()
       this.report('committing', 0, this.task.totalSize)
       await rename(this.task.temporaryPath!, this.task.localPath)
+      if (this.task.kind === 'file') await writeMarkOfTheWeb(this.task.localPath)
       this.task.status = 'completed'; this.task.transferredBytes = this.task.totalSize
       this.task.commitIntent = undefined
       await this.persist()

@@ -162,6 +162,26 @@ describe('session bootstrap', () => {
     expect(storage.has('token')).toBe(false)
     expect(logout).toHaveBeenCalledWith('saved-session')
   })
+  it('keeps authState authenticated during in-session 401 refresh so active views are not unmounted', async () => {
+    storage.set('autoLogin', 'true')
+    storage.set('token', 'old-session')
+    vi.mocked(getProfile).mockResolvedValueOnce(validProfile)
+    const auth = useAuthStore()
+    await auth.restoreSession()
+    expect(auth.authState).toBe('authenticated')
+
+    let resolveRefresh!: (value: any) => void
+    vi.mocked(getProfile).mockRejectedValueOnce(unauthorized).mockResolvedValueOnce(validProfile)
+    vi.mocked(refreshSession).mockReturnValueOnce(new Promise((done) => { resolveRefresh = done }))
+
+    const pending = auth.restoreSession(true)
+    expect(auth.authState).toBe('authenticated')
+    expect(auth.isLoggedIn).toBe(true)
+    resolveRefresh({ data: { token: 'rotated-session' } })
+    await pending
+    expect(auth.authState).toBe('authenticated')
+    expect(auth.token).toBe('rotated-session')
+  })
   it.each([undefined, false, true])('persists the login choice and respects it on the next launch (%s)', async (preference) => {
     storage.set('autoLogin', 'true')
     vi.mocked(login).mockResolvedValue({ data: { token: 'new-login', userId: '42' } } as any)

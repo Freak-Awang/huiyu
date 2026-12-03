@@ -138,10 +138,13 @@ export const useAuthStore = defineStore('auth', () => {
 
   async function restore() {
     const restoreGeneration = generation
-    const savedToken = localStorage.getItem('token')
+    const wasAuthenticated = authState.value === 'authenticated'
+    const savedToken = localStorage.getItem('token') || token.value
     if (!savedToken) { clearAuth(); return }
     console.info('[Auth] restoring session')
-    authState.value = 'initializing'
+    if (!wasAuthenticated) {
+      authState.value = 'initializing'
+    }
     restoring.value = true
     restoreError.value = ''
     token.value = savedToken
@@ -193,10 +196,12 @@ export const useAuthStore = defineStore('auth', () => {
       if (isAuthenticationError(error)) {
         clearAuth()
         console.info('[Auth] session invalid')
-      } else {
-        // 暂不可验证：保留所有凭据，停留启动页重试，不挂载依赖用户资料的聊天页。
+      } else if (!wasAuthenticated) {
+        // 启动阶段暂不可验证：保留所有凭据，停留启动页重试，不挂载依赖用户资料的聊天页。
         restoreError.value = '暂时无法连接服务器，正在等待重试。'
         console.info('[Auth] network unavailable')
+      } else {
+        console.info('[Auth] in-session refresh network unavailable, keeping active view')
       }
     }
   }

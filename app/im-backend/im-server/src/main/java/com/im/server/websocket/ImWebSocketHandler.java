@@ -230,7 +230,7 @@ public class ImWebSocketHandler extends TextWebSocketHandler {
         P2pTransferRegistry.CleanupResult cleanup;
         p2pRegistry.controlLock().lock();
         try { cleanup = p2pRegistry.cleanupSession(session); }
-        finally { p2pRegistry.controlLock().unlock(); }
+        finally { p2pRegistry.unlockControl(); }
         for (P2pTransferRegistry.Route route : cleanup.removedRoutes()) {
             WebSocketSession peer = route.peerOf(session);
             if (peer != null && peer.isOpen()) {
@@ -282,9 +282,9 @@ public class ImWebSocketHandler extends TextWebSocketHandler {
                 throw new BusinessException(400, "消息内容不能为空");
             }
 
-            Long conversationId = data.has("conversationId") ? data.get("conversationId").asLong() : null;
-            String messageType = data.has("messageType") ? data.get("messageType").asText() : "TEXT";
-            String content = data.has("content") ? data.get("content").asText() : null;
+            Long conversationId = data.hasNonNull("conversationId") ? data.get("conversationId").asLong() : null;
+            String messageType = data.hasNonNull("messageType") ? data.get("messageType").asText() : "TEXT";
+            String content = data.hasNonNull("content") ? data.get("content").asText() : null;
 
             if (conversationId == null || content == null) {
                 throw new BusinessException(400, "会话或消息内容无效");
@@ -352,7 +352,7 @@ public class ImWebSocketHandler extends TextWebSocketHandler {
      */
     private void handleMessageAck(Long userId, JsonNode root) {
         JsonNode data = root.get("data");
-        Long messageId = data != null && data.has("messageId") ? data.get("messageId").asLong() : null;
+        Long messageId = data != null && data.hasNonNull("messageId") ? data.get("messageId").asLong() : null;
         if (messageId == null) {
             return;
         }
@@ -774,8 +774,8 @@ public class ImWebSocketHandler extends TextWebSocketHandler {
      */
     private void handleMessageRead(Long userId, JsonNode root) {
         JsonNode data = root.get("data");
-        Long conversationId = data != null && data.has("conversationId") ? data.get("conversationId").asLong() : null;
-        Long lastReadMessageId = data != null && data.has("lastReadMessageId") ? data.get("lastReadMessageId").asLong() : null;
+        Long conversationId = data != null && data.hasNonNull("conversationId") ? data.get("conversationId").asLong() : null;
+        Long lastReadMessageId = data != null && data.hasNonNull("lastReadMessageId") ? data.get("lastReadMessageId").asLong() : null;
         if (conversationId == null) {
             return;
         }
@@ -816,12 +816,14 @@ public class ImWebSocketHandler extends TextWebSocketHandler {
 
             String messageJson = objectMapper.writeValueAsString(receiveMsg);
 
-            // 推送给会话中除发送方外的所有在线成员
-            for (Long memberId : memberIds) {
-                if (!memberId.equals(senderId) && sessionManager.hasLocalSessions(memberId)) {
-                    sessionManager.sendToUser(memberId, messageJson);
+            // 推送给会话中除发送方外的所有在线成员（若当前持有 P2P 控制锁则延后到解锁后发送）
+            p2pRegistry.deferAfterUnlock(() -> {
+                for (Long memberId : memberIds) {
+                    if (!memberId.equals(senderId) && sessionManager.hasLocalSessions(memberId)) {
+                        sessionManager.sendToUser(memberId, messageJson);
+                    }
                 }
-            }
+            });
         } catch (Exception e) {
             log.error("Error pushing message to conversation members: conversationId={}", conversationId, e);
         }
@@ -1041,7 +1043,8 @@ public class ImWebSocketHandler extends TextWebSocketHandler {
                 response.put("seq", seq);
             }
             response.set("data", data);
-            sessionManager.sendToSession(session, objectMapper.writeValueAsString(response));
+            String payload = objectMapper.writeValueAsString(response);
+            p2pRegistry.deferAfterUnlock(() -> sessionManager.sendToSession(session, payload));
         } catch (Exception e) {
             log.warn("Failed to send WebSocket command {} to session={}", command, session.getId());
         }

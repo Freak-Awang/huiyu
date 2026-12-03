@@ -122,14 +122,24 @@ class FileDownloadServiceTest {
         ImFile conversationFile = availableFile(3L);
         conversationFile.setConversationId(10L);
         conversationFile.setTemporary(0);
-        SysUser user = new SysUser();
-        user.setId(20L);
-        user.setRole("user");
         when(metadataService.getById(3L)).thenReturn(conversationFile);
-        when(userMapper.selectById(20L)).thenReturn(user);
         when(conversationMemberMapper.selectOne(any())).thenReturn(new ImConversationMember()); // 是会话成员
 
         assertThat(fileDownloadService.getDownloadableFile(20L, 3L)).isSameAs(conversationFile);
+    }
+
+    @Test
+    void removedUploaderAndNonMemberAdminCannotDownloadConversationImage() {
+        ImFile conversationFile = availableFile(3L);
+        conversationFile.setConversationId(10L);
+        conversationFile.setUploaderId(10L);
+        when(metadataService.getById(3L)).thenReturn(conversationFile);
+        when(conversationMemberMapper.selectOne(any())).thenReturn(null);
+
+        assertThatThrownBy(() -> fileDownloadService.getDownloadableFile(10L, 3L))
+                .isInstanceOf(BusinessException.class).extracting("code").isEqualTo(403);
+        assertThatThrownBy(() -> fileDownloadService.getDownloadableFile(1L, 3L))
+                .isInstanceOf(BusinessException.class).extracting("code").isEqualTo(403);
     }
 
     /**

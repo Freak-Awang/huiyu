@@ -108,13 +108,29 @@ async function report(eventType: string) {
     })
   } catch { /* 遥测不阻塞客户端，不记录凭据或完整请求对象 */ }
 }
+async function readUpdatePublicKey(): Promise<string | null> {
+  // Prefer read-only bundled key in resourcesPath over user-writable userData.
+  const candidates = [
+    process.resourcesPath ? join(process.resourcesPath, 'update-public-key.pem') : '',
+    join(app.getPath('userData'), 'update-public-key.pem'),
+  ].filter(Boolean)
+  for (const candidate of candidates) {
+    try {
+      return await readFile(candidate, 'utf8')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+      throw new Error('更新公钥读取失败')
+    }
+  }
+  return null
+}
+
 async function verifyPackageSignature(checksum: string, signature?: string) {
-  let pem: string
-  try { pem = await readFile(join(app.getPath('userData'), 'update-public-key.pem'), 'utf8') }
-  catch (error) {
-    // 仅未配置公钥时使用 SHA256；公钥不可读/非法时不得降级放行。
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
-    throw new Error('更新公钥读取失败')
+  const pem = await readUpdatePublicKey()
+  if (!pem) {
+    // If the server supplied a signature, never skip verification silently when the public key is absent.
+    if (signature?.trim()) throw new Error('更新公钥缺失，无法验证签名')
+    return
   }
   if (!signature?.startsWith('rsa:') || !cryptoVerify('RSA-SHA256',
     Buffer.from(checksum), createPublicKey(pem), Buffer.from(signature.slice(4), 'base64'))) {
@@ -277,12 +293,20 @@ function clearTimers() {
   clearTimeout(firstCheckTimer); clearInterval(intervalTimer)
   firstCheckTimer = intervalTimer = undefined
 }
+const TRUSTED_PACKAGED_UPDATE_ORIGINS = new Set([
+  'https://172.16.59.253:8443',
+  ...(process.env.ARTTALK_UPDATE_ORIGIN ? [process.env.ARTTALK_UPDATE_ORIGIN.trim().replace(/\/+$/, '')] : []),
+])
+
 async function initialize(payload: UpdateInitPayload) {
   if (!payload?.token) return { success: false, error: '更新初始化参数缺失' }
   try {
     const origin = new URL(payload.serverOrigin)
     if (origin.protocol !== 'https:' && !(origin.protocol === 'http:'
       && ['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname))) throw new Error()
+    if (app.isPackaged && !TRUSTED_PACKAGED_UPDATE_ORIGINS.has(origin.origin)) {
+      return { success: false, error: '不受信任的更新服务器地址' }
+    }
     if (serverOrigin && serverOrigin !== origin.origin) {
       stop()
       pendingInfo = null

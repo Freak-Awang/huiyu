@@ -60,6 +60,10 @@ class P2pShareServiceTest {
 
     @Test
     void stopInvalidatesOnlyAfterCommitAndKeepsControlLockUntilCompletion() throws Exception {
+        doAnswer(invocation -> {
+            assertThat(registry.controlLock().isHeldByCurrentThread()).isFalse();
+            return null;
+        }).when(sessions).sendToUser(anyLong(), anyString());
         transaction.executeWithoutResult(status -> {
             service.stop("p2p_test", 10L);
             assertThat(registry.getSource("p2p_test")).isNotNull();

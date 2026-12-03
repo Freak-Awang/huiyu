@@ -42,21 +42,29 @@ public class SignatureUtil {
     @PostConstruct
     public void init() {
         try {
-            if (StringUtils.hasText(properties.getRsaPrivateKeyPath())
-                    && Files.exists(Paths.get(properties.getRsaPrivateKeyPath()))) {
+            if (StringUtils.hasText(properties.getRsaPrivateKeyPath())) {
+                if (!Files.exists(Paths.get(properties.getRsaPrivateKeyPath()))) {
+                    throw new IllegalStateException("Configured update RSA private key does not exist: "
+                            + properties.getRsaPrivateKeyPath());
+                }
                 this.privateKey = loadPrivateKey(properties.getRsaPrivateKeyPath());
                 log.info("Update package RSA private key loaded");
             }
-            if (StringUtils.hasText(properties.getRsaPublicKeyPath())
-                    && Files.exists(Paths.get(properties.getRsaPublicKeyPath()))) {
+            if (StringUtils.hasText(properties.getRsaPublicKeyPath())) {
+                if (!Files.exists(Paths.get(properties.getRsaPublicKeyPath()))) {
+                    throw new IllegalStateException("Configured update RSA public key does not exist: "
+                            + properties.getRsaPublicKeyPath());
+                }
                 this.publicKey = loadPublicKey(properties.getRsaPublicKeyPath());
                 log.info("Update package RSA public key loaded");
             }
             if (privateKey == null) {
                 log.warn("Update RSA key not configured, package signature disabled (sha256 only)");
             }
+        } catch (IllegalStateException e) {
+            throw e;
         } catch (Exception e) {
-            log.error("Failed to load update RSA keys, signature disabled", e);
+            throw new IllegalStateException("Failed to load configured update RSA keys", e);
         }
     }
 
@@ -88,15 +96,15 @@ public class SignatureUtil {
     }
 
     /**
-     * 验证签名；未配置公钥时视为验证通过（降级模式）。
+     * 验证签名；未配置公钥或签名为空时默认拒绝（fail-closed）。
      *
      * @param data 原始数据
      * @param sign Base64 签名值
      * @return 验证是否通过
      */
     public boolean verify(String data, String sign) {
-        if (publicKey == null) {
-            return true;
+        if (publicKey == null || !StringUtils.hasText(data) || !StringUtils.hasText(sign)) {
+            return false;
         }
         try {
             Signature signature = Signature.getInstance("SHA256withRSA");

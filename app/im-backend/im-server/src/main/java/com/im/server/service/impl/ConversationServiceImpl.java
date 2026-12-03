@@ -151,8 +151,8 @@ public class ConversationServiceImpl implements ConversationService {
                 throw new BusinessException("Cannot create a single chat with yourself");
             }
             SysUser targetUser = userMapper.selectById(request.getTargetUserId());
-            if (targetUser == null) {
-                throw new BusinessException("Target user does not exist");
+            if (targetUser == null || !Integer.valueOf(1).equals(targetUser.getStatus())) {
+                throw new BusinessException(404, "Target user does not exist or is disabled");
             }
 
             ImConversation existing = findExistingSingleChat(userId, request.getTargetUserId());
@@ -361,15 +361,12 @@ public class ConversationServiceImpl implements ConversationService {
         }
 
         boolean groupConversation = conversation.getType() != null && conversation.getType() == 2;
-        if (groupConversation) {
-            conversation = getGroupConversationOrThrowForUpdate(conversationId);
+        if (!groupConversation) {
+            throw new BusinessException(400, "Cannot remove members from a direct conversation");
         }
-        ImConversationMember operatorMember = groupConversation
-                ? getMemberForUpdate(conversationId, operatorId, "Operator is not a member of this conversation")
-                : getMemberOrThrow(conversationId, operatorId, "Operator is not a member of this conversation");
-        ImConversationMember targetMember = groupConversation
-                ? getMemberForUpdate(conversationId, userId, "User is not a member of this conversation")
-                : getMemberOrThrow(conversationId, userId, "User is not a member of this conversation");
+        conversation = getGroupConversationOrThrowForUpdate(conversationId);
+        ImConversationMember operatorMember = getMemberForUpdate(conversationId, operatorId, "Operator is not a member of this conversation");
+        ImConversationMember targetMember = getMemberForUpdate(conversationId, userId, "User is not a member of this conversation");
 
         boolean isOwner = ROLE_OWNER.equals(operatorMember.getRole());
         boolean isAdmin = ROLE_ADMIN.equals(operatorMember.getRole());
@@ -384,15 +381,13 @@ public class ConversationServiceImpl implements ConversationService {
 
         conversationMemberMapper.deleteById(targetMember.getId());
 
-        if (conversation.getType() != null && conversation.getType() == 2) {
-            Long remainingCount = conversationMemberMapper.selectCount(
-                    new LambdaQueryWrapper<ImConversationMember>()
-                            .eq(ImConversationMember::getConversationId, conversationId));
-            if (remainingCount == null || remainingCount == 0) {
-                conversationMapper.deleteById(conversationId);
-            } else {
-                notifyConversationUpdated(conversationId);
-            }
+        Long remainingCount = conversationMemberMapper.selectCount(
+                new LambdaQueryWrapper<ImConversationMember>()
+                        .eq(ImConversationMember::getConversationId, conversationId));
+        if (remainingCount == null || remainingCount == 0) {
+            conversationMapper.deleteById(conversationId);
+        } else {
+            notifyConversationUpdatedAfterCommit(conversationId);
         }
     }
 
@@ -411,6 +406,8 @@ public class ConversationServiceImpl implements ConversationService {
             throw new BusinessException(403, "Only the group owner can dissolve the group");
         }
 
+        String previousAvatar = conversation.getAvatar();
+
         // Media records are retained as standalone files. P2P attachments have no server file rows.
         fileMapper.update(null,
                 new UpdateWrapper<ImFile>()
@@ -423,6 +420,7 @@ public class ConversationServiceImpl implements ConversationService {
 
         // 删除群会话记录
         conversationMapper.deleteById(conversationId);
+        retireAvatarAfterCommit(previousAvatar);
     }
 
     @Override
@@ -552,12 +550,20 @@ public class ConversationServiceImpl implements ConversationService {
         }
 
         String previousAvatar = conversation.getAvatar();
+        LocalDateTime now = LocalDateTime.now();
         conversation.setAvatar(null);
         conversation.setAvatarType(AVATAR_TYPE_DEFAULT);
         conversation.setAvatarUpdatedBy(operatorId);
-        conversation.setAvatarUpdatedAt(LocalDateTime.now());
-        conversation.setUpdateTime(LocalDateTime.now());
-        conversationMapper.updateById(conversation);
+        conversation.setAvatarUpdatedAt(now);
+        conversation.setUpdateTime(now);
+        // Use LambdaUpdateWrapper because MyBatis-Plus updateById skips null fields by default.
+        conversationMapper.update(null, new LambdaUpdateWrapper<ImConversation>()
+                .eq(ImConversation::getId, conversationId)
+                .set(ImConversation::getAvatar, null)
+                .set(ImConversation::getAvatarType, AVATAR_TYPE_DEFAULT)
+                .set(ImConversation::getAvatarUpdatedBy, operatorId)
+                .set(ImConversation::getAvatarUpdatedAt, now)
+                .set(ImConversation::getUpdateTime, now));
 
         retireAvatarAfterCommit(previousAvatar);
         notifyConversationUpdatedAfterCommit(conversationId);

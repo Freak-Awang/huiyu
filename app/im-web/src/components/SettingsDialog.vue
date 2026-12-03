@@ -287,6 +287,7 @@ import {
   getLocalMessageStats,
   type LocalMessageStats,
 } from '../utils/localMessageStore'
+import { clearLocalAttachments } from '../utils/localAttachments'
 import { clearRecentUsageCache } from '../utils/recentUsage'
 import type {
   GeneralSettings,
@@ -503,6 +504,7 @@ async function clearLocalCache() {
     alert('清理本地缓存失败')
     return
   }
+  await clearLocalAttachments()
   emit('localCacheCleared')
   await loadStorageStats()
   flashStatus('本地聊天缓存已清理')

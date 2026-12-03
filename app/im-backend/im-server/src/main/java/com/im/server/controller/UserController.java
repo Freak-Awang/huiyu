@@ -77,7 +77,7 @@ public class UserController {
             @RequestParam(required = false) String keyword,
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "20") int pageSize) {
-        return Result.success(userService.pageProfiles(keyword, null, page, pageSize));
+        return Result.success(userService.pageProfiles(keyword, 1, page, pageSize));
     }
 
     /**

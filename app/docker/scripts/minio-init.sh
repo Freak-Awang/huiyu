@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+umask 077
 
 : "${MINIO_ROOT_USER:?MINIO_ROOT_USER is required}"
 : "${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}"
@@ -24,7 +25,9 @@ mc anonymous set none "admin/${MINIO_BUCKET}"
 mc admin policy create admin im-files-rw /opt/minio/im-files-policy.json \
   || mc admin policy info admin im-files-rw >/dev/null
 mc admin user add admin "${MINIO_ACCESS_KEY}" "${MINIO_SECRET_KEY}"
-mc admin policy attach admin im-files-rw --user "${MINIO_ACCESS_KEY}"
+if ! mc admin user info admin "${MINIO_ACCESS_KEY}" 2>/dev/null | grep -Fq "im-files-rw"; then
+  mc admin policy attach admin im-files-rw --user "${MINIO_ACCESS_KEY}"
+fi
 
 mc alias set app "${endpoint}" "${MINIO_ACCESS_KEY}" "${MINIO_SECRET_KEY}" --api S3v4 >/dev/null
 mc ls "app/${MINIO_BUCKET}" >/dev/null

@@ -223,4 +223,26 @@ class UpdateCheckServiceImplTest {
         assertThat(response.isHasUpdate()).isFalse();
         verify(versionMapper, never()).selectOne(any());
     }
+
+    @Test
+    void scheduledFutureOrExpiredStrategyFailsClosed() {
+        GrayStrategy future = new GrayStrategy();
+        future.setVersionId(1L);
+        future.setStrategyType(GrayStrategy.TYPE_ALL);
+        future.setStartTime(LocalDateTime.now().plusHours(1));
+        when(versionMapper.selectOne(any())).thenReturn(publishedVersion("1.1.0", 200));
+        when(deviceMapper.selectOne(any())).thenReturn(null);
+        when(grayMapper.selectOne(any())).thenReturn(future);
+
+        assertThat(updateCheckService.check("1.0.0", 100, "device-a", "stable", true, null).isHasUpdate()).isFalse();
+
+        GrayStrategy expired = new GrayStrategy();
+        expired.setVersionId(1L);
+        expired.setStrategyType(GrayStrategy.TYPE_ALL);
+        expired.setStartTime(LocalDateTime.now().minusDays(2));
+        expired.setEndTime(LocalDateTime.now().minusHours(1));
+        when(grayMapper.selectOne(any())).thenReturn(expired);
+
+        assertThat(updateCheckService.check("1.0.0", 100, "device-a", "stable", true, null).isHasUpdate()).isFalse();
+    }
 }

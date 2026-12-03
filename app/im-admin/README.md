@@ -22,3 +22,25 @@ npm.cmd test
 ```
 
 生产构建输出到 `dist/`，由服务端 Nginx 挂载到 `/admin/`。
+
+## 1Panel 的 8443 入口
+
+当前 1Panel OpenResty 将服务器 `app/im-admin/dist` 挂载到容器 `/www`，
+8443 站点配置位于持久挂载的 `conf/default/arttalk-8443.conf`。
+如果 API 可用但 `/admin/` 返回 OpenResty 404，在服务器 root 终端运行：
+
+```bash
+bash app/docker/scripts/repair-1panel-admin.sh
+```
+
+脚本也可以单独上传后运行；会从仓库或脚本旁读取客户端根证书。
+它检查 `/www/index.html` 和构建资源，备份原配置，补齐 `/admin` 重定向、
+后台首页和 `/admin/assets/`，通过 `nginx -t` 后平滑重载，并校验首页及其引用资源的内容。
+失败会恢复原配置，备份路径会打印在终端。证书、API 与 WebSocket 规则保持原样。
+
+后台使用 hash 路由；只开放首页和 assets，其他 `/admin/` 子路径返回 404。
+服务器的 `dist` 下还放有 1Panel 的 `conf.d`、`stream.d`，因此不能将整个 `/www`
+直接作为公开目录，也不要在此运行会清空 `dist` 的构建命令。应在独立目录构建，
+再部署 `index.html` 和 `assets/`。
+
+`restore-1panel-gateway.sh` 在 API 恢复后也会调用上述检查，避免仅凭登录接口预检就报告整个入口恢复。

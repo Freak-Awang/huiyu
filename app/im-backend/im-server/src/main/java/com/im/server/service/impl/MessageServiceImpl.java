@@ -22,6 +22,7 @@ import com.im.server.mapper.MessageDeliveryMapper;
 import com.im.server.mapper.MessageMapper;
 import com.im.server.mapper.UserMapper;
 import com.im.server.service.FileMetadataService;
+import com.im.server.service.FileRetentionService;
 import com.im.server.service.ImageTypeDetector;
 import com.im.server.service.MessageService;
 import com.im.server.service.P2pShareService;
@@ -89,6 +90,9 @@ public class MessageServiceImpl implements MessageService {
     @Autowired
     private FileMetadataService fileMetadataService;
 
+    @Autowired(required = false)
+    private FileRetentionService fileRetentionService;
+
     @Autowired
     private P2pShareService p2pShareService;
 
@@ -114,7 +118,8 @@ public class MessageServiceImpl implements MessageService {
         if (beforeMessageId != null) {
             wrapper.lt(ImMessage::getId, beforeMessageId);
         }
-        wrapper.orderByDesc(ImMessage::getCreateTime);
+        // Order by monotonic id DESC to match the id < beforeMessageId cursor without skipping same-second messages.
+        wrapper.orderByDesc(ImMessage::getId);
         wrapper.last("LIMIT " + pageSize);
 
         List<ImMessage> messages = messageMapper.selectList(wrapper);
@@ -248,7 +253,7 @@ public class MessageServiceImpl implements MessageService {
     @Override
     @Transactional
     public MessageVO recallMessage(Long userId, Long messageId) {
-        try (P2pShareService.Guard ignored = p2pShareService.guardTransaction()) {
+        try (P2pShareService.Guard guard = p2pShareService.guardTransaction()) {
         // 撤回只允许发送者在短窗口内执行，并通过 WebSocket 推送让在线端替换本地消息状态。
         ImMessage message = messageMapper.selectById(messageId);
         if (message == null) {
@@ -262,16 +267,34 @@ public class MessageServiceImpl implements MessageService {
             throw new BusinessException(409, "Messages can only be recalled within 2 minutes");
         }
 
+        Long recalledFileId = extractRetirableMediaFileId(message);
         p2pShareService.recall(message);
         message.setStatus("RECALLED");
         message.setContent("");
         messageMapper.updateById(message);
         updateConversationPreviewAfterRecall(message);
+        Runnable notify = () -> {
+            if (recalledFileId != null && fileRetentionService != null) {
+                try {
+                    fileRetentionService.retireFile(recalledFileId);
+                } catch (Exception ignored) {
+                    // Best-effort immediate cleanup; retention job retries expired/retired objects.
+                }
+            }
+            pushMessageUpdated(message);
+        };
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override public void afterCommit() { pushMessageUpdated(message); }
+                @Override public void afterCommit() {
+                    if (guard != null) guard.deferAfterUnlock(notify);
+                    else notify.run();
+                }
             });
-        } else pushMessageUpdated(message);
+        } else if (guard != null) {
+            guard.deferAfterUnlock(notify);
+        } else {
+            notify.run();
+        }
         return toMessageVO(message, userId);
         }
     }
@@ -355,6 +378,9 @@ public class MessageServiceImpl implements MessageService {
                             .last("LIMIT 1"));
             if (latestMessage != null) {
                 effectiveLastReadMessageId = latestMessage.getId();
+                if (latestMessage.getCreateTime() != null) {
+                    boundaryTime = latestMessage.getCreateTime();
+                }
             }
         }
 
@@ -367,13 +393,21 @@ public class MessageServiceImpl implements MessageService {
                 : messageDeliveryMapper.markReadUpTo(
                         conversationId, userId, boundaryTime, effectiveLastReadMessageId, readAt);
 
-        if (member.getLastReadTime() == null || member.getLastReadTime().isBefore(readAt)) {
-            member.setLastReadTime(readAt);
+        if (member.getLastReadTime() == null || member.getLastReadTime().isBefore(boundaryTime)) {
+            member.setLastReadTime(boundaryTime);
             conversationMemberMapper.updateById(member);
         }
 
         if (updated > 0) {
-            pushConversationRead(conversationId, userId, effectiveLastReadMessageId, readAt, newlyReadMessageIds);
+            final Long readBoundaryId = effectiveLastReadMessageId;
+            Runnable pushRead = () -> pushConversationRead(conversationId, userId, readBoundaryId, readAt, newlyReadMessageIds);
+            if (TransactionSynchronizationManager.isSynchronizationActive()) {
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override public void afterCommit() { pushRead.run(); }
+                });
+            } else {
+                pushRead.run();
+            }
         }
     }
 
@@ -734,13 +768,23 @@ public class MessageServiceImpl implements MessageService {
             }
             ImFile file = fileMetadataService.getById(Long.parseLong(fileIdNode.asText()));
             requireAvailableMedia(file);
-            if (file.getConversationId() == null || !file.getConversationId().equals(request.getConversationId())) {
-                throw new BusinessException(403, "File does not belong to this conversation");
+            if (!Objects.equals(file.getConversationId(), request.getConversationId())
+                    || !Objects.equals(file.getUploaderId(), senderId)) {
+                throw new BusinessException(403, "File does not belong to this sender and conversation");
             }
             if (!ImageTypeDetector.isSafeInlineType(file.getContentType())) {
                 throw new BusinessException(415, "Image message must reference an image file");
             }
-            ObjectNode image = (ObjectNode) root;
+            // Rebuild IMAGE metadata solely from the authoritative ImFile record to prevent URL/metadata injection.
+            ObjectNode image = objectMapper.createObjectNode();
+            image.put("fileId", file.getId().toString());
+            image.put("fileName", StringUtils.hasText(file.getOriginalName()) ? file.getOriginalName() : "image");
+            image.put("fileSize", file.getFileSize() != null ? file.getFileSize() : 0L);
+            image.put("contentType", file.getContentType());
+            if (StringUtils.hasText(file.getSha256())) {
+                image.put("sha256", file.getSha256());
+            }
+            image.put("url", "/api/files/download/" + file.getId());
             setMediaExpiry(image, file);
             request.setContent(image.toString());
         } catch (BusinessException e) {
@@ -782,6 +826,30 @@ public class MessageServiceImpl implements MessageService {
         } catch (Exception e) {
             throw new BusinessException(400, "Invalid server file message content");
         }
+    }
+
+    private Long extractRetirableMediaFileId(ImMessage message) {
+        if (message == null || !StringUtils.hasText(message.getContent())) {
+            return null;
+        }
+        boolean isImage = MESSAGE_TYPE_IMAGE.equalsIgnoreCase(message.getMessageType());
+        boolean isFile = MESSAGE_TYPE_FILE.equalsIgnoreCase(message.getMessageType());
+        if (!isImage && !isFile) {
+            return null;
+        }
+        try {
+            JsonNode root = objectMapper.readTree(message.getContent());
+            if (isFile && !"server".equals(root.path("transferMode").asText())) {
+                return null;
+            }
+            String rawFileId = root.path("fileId").asText("").trim();
+            if (rawFileId.matches("\\d+")) {
+                return Long.parseLong(rawFileId);
+            }
+        } catch (Exception ignored) {
+            // Non-JSON legacy content has no retirable fileId.
+        }
+        return null;
     }
 
     private void requireAvailableMedia(ImFile file) {

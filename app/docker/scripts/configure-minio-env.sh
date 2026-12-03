@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+umask 077
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ENV_FILE="$SCRIPT_DIR/../.env"
@@ -43,15 +44,15 @@ command -v openssl >/dev/null 2>&1 || {
 }
 
 get_value() {
-  sed -n "s/^$1=//p" "$ENV_FILE" | head -n 1
+  sed -n "s/^$1=//p" "$ENV_FILE" | head -n 1 | tr -d '\r'
 }
 
 upsert() {
   key=$1
   value=$2
   temp_file="${ENV_FILE}.tmp.$$"
-  awk -v key="$key" -v value="$value" '
-    BEGIN { written = 0 }
+  UPSERT_KEY="$key" UPSERT_VALUE="$value" awk '
+    BEGIN { key = ENVIRON["UPSERT_KEY"]; value = ENVIRON["UPSERT_VALUE"]; written = 0 }
     index($0, key "=") == 1 {
       if (!written) {
         print key "=" value
@@ -70,6 +71,15 @@ upsert() {
   mv "$temp_file" "$ENV_FILE"
 }
 
+upsert_default() {
+  key=$1
+  default_value=$2
+  current=$(get_value "$key")
+  case "$current" in
+    ""|replace-with-*) upsert "$key" "$default_value" ;;
+  esac
+}
+
 root_password=$(get_value MINIO_ROOT_PASSWORD)
 case "$root_password" in
   ""|replace-with-*) root_password=$(openssl rand -hex 24) ;;
@@ -85,14 +95,14 @@ while [ "$root_password" = "$app_password" ]; do
 done
 
 upsert FILE_STORAGE "$STORAGE"
-upsert LOCAL_UPLOAD_PATH /opt/im-project/huiyu/data/upload
-upsert MINIO_SOURCE_CACHE /opt/minio-source-cache
-upsert MINIO_DATA_PATH /opt/minio/data
-upsert MINIO_CONSOLE_BIND_IP 172.16.59.253
-upsert MINIO_BUCKET im-files
-upsert MINIO_ROOT_USER minio-root
+upsert_default LOCAL_UPLOAD_PATH /opt/linghui-im/data/upload
+upsert_default MINIO_SOURCE_CACHE /opt/linghui-im/minio-source-cache
+upsert_default MINIO_DATA_PATH /opt/linghui-im/data/minio
+upsert_default MINIO_CONSOLE_BIND_IP 127.0.0.1
+upsert_default MINIO_BUCKET im-files
+upsert_default MINIO_ROOT_USER minio-root
 upsert MINIO_ROOT_PASSWORD "$root_password"
-upsert MINIO_ACCESS_KEY im-backend
+upsert_default MINIO_ACCESS_KEY im-backend
 upsert MINIO_SECRET_KEY "$app_password"
 chmod 600 "$ENV_FILE"
 

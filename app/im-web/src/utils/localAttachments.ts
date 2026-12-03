@@ -33,3 +33,8 @@ export function readLocalAttachment(key: string[]): Promise<Blob | undefined> {
 export async function writeLocalAttachment(key: string[], blob: Blob) {
   await useStore('readwrite', store => store.put(blob, key))
 }
+
+export async function clearLocalAttachments() {
+  if (typeof indexedDB === 'undefined') return
+  await useStore('readwrite', store => store.clear()).catch(() => undefined)
+}

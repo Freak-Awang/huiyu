@@ -30,7 +30,21 @@ end
 local users = {}
 local accepted = true
 if operation == 'snapshot' then
-    for i = 3, #ARGV do users[ARGV[i]] = reconcile(ARGV[i]) end
+    -- Read-only snapshot: avoid O(N) writes/publishes inside single-threaded Redis Lua.
+    local online = redis.call('HGETALL', KEYS[2])
+    local onlineSet = {}
+    for i = 1, #online, 2 do
+        onlineSet[online[i]] = online[i + 1]
+    end
+    for i = 3, #ARGV do
+        local uid = ARGV[i]
+        if onlineSet[uid] == 'ONLINE' then
+            local latest = redis.call('ZRANGE', sessionsKey(uid), -1, -1, 'WITHSCORES')
+            users[uid] = (#latest > 0 and tonumber(latest[2]) > now) and 'ONLINE' or 'OFFLINE'
+        else
+            users[uid] = 'OFFLINE'
+        end
+    end
 elseif operation == 'cleanup' then
     local due = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', now, 'LIMIT', 0, 256)
     for _, userId in ipairs(due) do reconcile(userId) end

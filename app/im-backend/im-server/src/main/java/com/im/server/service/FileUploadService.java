@@ -205,14 +205,25 @@ public class FileUploadService {
         String extension = "";
         int dot = originalName.lastIndexOf('.');
         if (dot >= 0) {
-            extension = originalName.substring(dot);
+            String candidate = originalName.substring(dot);
+            if (candidate.matches("\\.[A-Za-z0-9]{1,16}")) {
+                extension = candidate;
+            }
         }
         return "files/" + LocalDateTime.now().toLocalDate() + "/" + UUID.randomUUID() + extension;
     }
 
     private String safeName(String name) {
         String value = StringUtils.hasText(name) ? name : "file";
-        return value.replace("\\", "_").replace("/", "_");
+        String cleaned = value
+                .replaceAll("[\\u0000-\\u001F\\u007F]", "_")
+                .replace("\\", "_")
+                .replace("/", "_")
+                .trim();
+        if (cleaned.isEmpty()) {
+            return "file";
+        }
+        return cleaned.length() > 255 ? cleaned.substring(0, 255) : cleaned;
     }
 
     private String sha256(MultipartFile file) throws Exception {

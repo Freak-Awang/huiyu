@@ -37,22 +37,37 @@ public class PresenceWebSocketBridge implements MessageListener, SubscriptionLis
     }
 
     public void connected(WebSocketSession session) {
+        CloseStatus closeStatus = null;
+        boolean registered = false;
         synchronized (session) {
             if (!session.isOpen()) return;
             var authorization = authorization(session);
             if (!tickets.isValid(authorization)) {
-                close(session, CloseStatus.POLICY_VIOLATION);
-                return;
+                closeStatus = CloseStatus.POLICY_VIOLATION;
+            } else {
+                String id = UUID.randomUUID().toString();
+                session.getAttributes().put("presenceSessionId", id);
+                try {
+                    presence.userConnected(authorization.userId(), id, attribute(session, "clientId"),
+                            attribute(session, "deviceType"), authorization.expiresAt());
+                    sessions.addSession(authorization.userId(), session);
+                    registered = true;
+                } catch (RuntimeException e) {
+                    log.error("Presence registration failed: sessionId={}", id, e);
+                    disconnected(session, "registration_failed");
+                    closeStatus = CloseStatus.SERVER_ERROR;
+                }
             }
-            String id = UUID.randomUUID().toString();
-            session.getAttributes().put("presenceSessionId", id);
+        }
+        if (closeStatus != null) {
+            close(session, closeStatus);
+            return;
+        }
+        if (registered) {
             try {
-                presence.userConnected(authorization.userId(), id, attribute(session, "clientId"),
-                        attribute(session, "deviceType"), authorization.expiresAt());
-                sessions.addSession(authorization.userId(), session);
                 sendSnapshot(session);
             } catch (RuntimeException e) {
-                log.error("Presence registration failed: sessionId={}", id, e);
+                log.error("Presence snapshot delivery failed: session={}", session.getId(), e);
                 disconnected(session, "registration_failed");
                 close(session, CloseStatus.SERVER_ERROR);
             }
@@ -60,10 +75,11 @@ public class PresenceWebSocketBridge implements MessageListener, SubscriptionLis
     }
 
     public boolean heartbeat(WebSocketSession session) {
+        CloseStatus closeStatus = null;
+        boolean valid = false;
         synchronized (session) {
             var authorization = authorization(session);
             String id = attribute(session, "presenceSessionId");
-            boolean valid;
             try {
                 valid = !id.isEmpty() && tickets.isValid(authorization)
                         && presence.heartbeat(authorization.userId(), id, attribute(session, "clientId"),
@@ -71,15 +87,17 @@ public class PresenceWebSocketBridge implements MessageListener, SubscriptionLis
             } catch (RuntimeException e) {
                 log.error("Presence heartbeat failed: sessionId={}", id, e);
                 disconnected(session, "heartbeat_failed");
-                close(session, CloseStatus.SERVER_ERROR);
-                return false;
+                closeStatus = CloseStatus.SERVER_ERROR;
             }
-            if (!valid) {
+            if (closeStatus == null && !valid) {
                 disconnected(session, "lease_or_auth_expired");
-                close(session, CloseStatus.POLICY_VIOLATION);
+                closeStatus = CloseStatus.POLICY_VIOLATION;
             }
-            return valid;
         }
+        if (closeStatus != null) {
+            close(session, closeStatus);
+        }
+        return valid;
     }
 
     public void disconnected(WebSocketSession session, String reason) {
@@ -97,22 +115,26 @@ public class PresenceWebSocketBridge implements MessageListener, SubscriptionLis
     }
 
     public void sendSnapshot(WebSocketSession session) {
-        synchronized (session) {
-            if (!session.isOpen()) return;
-            Long viewerId = (Long) session.getAttributes().get("userId");
-            PresenceSnapshot snapshot = presence.getSnapshotForUser(viewerId);
-            if (modern(session)) {
-                sessions.sendToSession(session, json.valueToTree(Map.of("cmd", "PRESENCE_SNAPSHOT", "data", snapshot)).toString());
-            } else {
-                ObjectNode data = json.createObjectNode();
-                snapshot.users().forEach((id, status) -> legacyStatus(data.putObject(id), status));
-                sendLegacy(session, null, data);
-            }
+        if (!session.isOpen()) return;
+        Long viewerId = (Long) session.getAttributes().get("userId");
+        PresenceSnapshot snapshot = presence.getSnapshotForUser(viewerId);
+        if (modern(session)) {
+            sessions.sendToSession(session, json.valueToTree(Map.of("cmd", "PRESENCE_SNAPSHOT", "data", snapshot)).toString());
+        } else {
+            ObjectNode data = json.createObjectNode();
+            snapshot.users().forEach((id, status) -> legacyStatus(data.putObject(id), status));
+            sendLegacy(session, null, data);
         }
     }
 
     /** Read-only compatibility adapter. Legacy manual status commands cannot change presence. */
     public void legacyQuery(WebSocketSession session, JsonNode request, String seq) {
+        Long lastQueryAt = (Long) session.getAttributes().get("lastLegacyPresenceQueryAt");
+        long now = System.currentTimeMillis();
+        if (lastQueryAt != null && now - lastQueryAt < 1000L) {
+            return;
+        }
+        session.getAttributes().put("lastLegacyPresenceQueryAt", now);
         Long viewer = (Long) session.getAttributes().get("userId");
         PresenceSnapshot snapshot = presence.getSnapshotForUser(viewer);
         ObjectNode data = json.createObjectNode();
@@ -145,9 +167,9 @@ public class PresenceWebSocketBridge implements MessageListener, SubscriptionLis
                 }
             }
         } catch (Exception e) {
-            log.error("Presence event delivery failed; reconnecting local sockets for snapshot recovery", e);
-            // Pub/Sub has no replay. Force a snapshot instead of leaving silently stale clients.
-            for (Long userId : sessions.getConnectedUserIds()) sessions.closeSessionsForUser(userId);
+            // Do not mass-disconnect every local socket on a transient DB/delivery error;
+            // Redis reconnect recovery is handled separately by onChannelSubscribed().
+            log.error("Presence event delivery failed; skipping broadcast for this event", e);
         }
     }
 

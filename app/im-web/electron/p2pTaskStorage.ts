@@ -110,7 +110,9 @@ export function mergeRendererTaskPatch(record: NativeTask, patch: Partial<Native
   const result = normalizeTaskLifecycle(record)
   const terminal = terminalTaskStatuses.has(result.status)
   for (const key of allowed) {
-    if (record.direction === 'receive' && key === 'status' && patch.status === 'completed' && record.status !== 'completed') continue
+    if (record.direction === 'receive' && key === 'status'
+      && ['completed', 'success', 'finished'].includes(String(patch.status || '').toLowerCase())
+      && result.status !== 'completed') continue
     if (terminal && ['status', 'phase', 'pauseReason', 'desiredState'].includes(key)) continue
     if (terminal && key === 'error' && patch.status && patch.status !== result.status) continue
     if (own(patch, key)) Object.assign(result, { [key]: copy(patch[key] ?? null) ?? undefined })

@@ -39,12 +39,14 @@ public class MinioFileStorageClient implements FileStorageClient {
     @Override
     public void save(String objectKey, MultipartFile file) throws Exception {
         ensureBucket();
-        minioClient.putObject(PutObjectArgs.builder()
-                .bucket(bucket)
-                .object(objectKey)
-                .contentType(file.getContentType() != null ? file.getContentType() : MediaType.APPLICATION_OCTET_STREAM_VALUE)
-                .stream(file.getInputStream(), file.getSize(), -1)
-                .build());
+        try (java.io.InputStream inputStream = file.getInputStream()) {
+            minioClient.putObject(PutObjectArgs.builder()
+                    .bucket(bucket)
+                    .object(objectKey)
+                    .contentType(file.getContentType() != null ? file.getContentType() : MediaType.APPLICATION_OCTET_STREAM_VALUE)
+                    .stream(inputStream, file.getSize(), -1)
+                    .build());
+        }
     }
 
     @Override
@@ -68,6 +70,9 @@ public class MinioFileStorageClient implements FileStorageClient {
     @Override
     public StoredObject open(String objectKey, long offset, Long length) throws Exception {
         ensureBucket();
+        if (length != null && length == 0L) {
+            return new StoredObject(java.io.InputStream.nullInputStream(), 0L, MediaType.APPLICATION_OCTET_STREAM_VALUE);
+        }
         GetObjectArgs.Builder builder = GetObjectArgs.builder()
                 .bucket(bucket)
                 .object(objectKey)

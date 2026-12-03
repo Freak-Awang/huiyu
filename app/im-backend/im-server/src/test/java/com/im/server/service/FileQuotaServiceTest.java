@@ -67,4 +67,10 @@ class FileQuotaServiceTest {
                 .extracting("code")
                 .isEqualTo(413);
     }
+
+    @Test
+    void allowsZeroByteFileWithinQuota() {
+        when(fileMapper.sumAvailableBytesByUploader(7L)).thenReturn(100L);
+        quotaService.assertCanStore(7L, 0L);
+    }
 }

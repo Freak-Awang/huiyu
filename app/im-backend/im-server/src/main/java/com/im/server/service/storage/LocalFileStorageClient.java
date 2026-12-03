@@ -10,6 +10,7 @@ import java.io.FilterInputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.List;
 /**
@@ -19,7 +20,7 @@ public class LocalFileStorageClient implements FileStorageClient {
     private final Path root;
 
     public LocalFileStorageClient(FileStorageProperties properties) {
-        this.root = Paths.get(properties.getUploadPath());
+        this.root = Paths.get(properties.getUploadPath()).toAbsolutePath().normalize();
     }
 
     @Override
@@ -36,7 +37,9 @@ public class LocalFileStorageClient implements FileStorageClient {
     public void save(String objectKey, MultipartFile file) throws Exception {
         Path target = resolve(objectKey);
         Files.createDirectories(target.getParent());
-        file.transferTo(target.toFile());
+        try (InputStream in = file.getInputStream()) {
+            Files.copy(in, target, StandardCopyOption.REPLACE_EXISTING);
+        }
     }
 
     @Override
@@ -65,19 +68,24 @@ public class LocalFileStorageClient implements FileStorageClient {
     public StoredObject open(String objectKey, long offset, Long length) throws Exception {
         Path path = resolve(objectKey);
         InputStream in = Files.newInputStream(path);
-        long skipped = in.skip(offset);
-        while (skipped < offset) {
-            long next = in.skip(offset - skipped);
-            if (next <= 0) break;
-            skipped += next;
+        try {
+            long skipped = in.skip(offset);
+            while (skipped < offset) {
+                long next = in.skip(offset - skipped);
+                if (next <= 0) break;
+                skipped += next;
+            }
+            long size = length != null ? length : Math.max(0, Files.size(path) - offset);
+            String contentType = Files.probeContentType(path);
+            if (contentType == null) {
+                contentType = MediaType.APPLICATION_OCTET_STREAM_VALUE;
+            }
+            InputStream bounded = length == null ? in : new LimitedInputStream(in, length);
+            return new StoredObject(bounded, size, contentType);
+        } catch (Exception e) {
+            try { in.close(); } catch (Exception suppressed) { e.addSuppressed(suppressed); }
+            throw e;
         }
-        long size = length != null ? length : Math.max(0, Files.size(path) - offset);
-        String contentType = Files.probeContentType(path);
-        if (contentType == null) {
-            contentType = MediaType.APPLICATION_OCTET_STREAM_VALUE;
-        }
-        InputStream bounded = length == null ? in : new LimitedInputStream(in, length);
-        return new StoredObject(bounded, size, contentType);
     }
 
     @Override

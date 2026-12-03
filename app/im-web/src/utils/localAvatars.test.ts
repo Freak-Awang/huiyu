@@ -57,3 +57,12 @@ it('does not archive a response delivered after an account switch', async () => 
   await pending
   expect(disk.size).toBe(0)
 })
+
+it('rejects untrusted external or file:// avatar URLs while preserving safe local static assets', () => {
+  expect(localAvatarUrl('file://attacker/share/avatar.png')).toBe('')
+  expect(localAvatarUrl('https://evil.example/avatar.png')).toBe('')
+  expect(localAvatarUrl('http://127.0.0.1:8080/secret')).toBe('')
+  expect(localAvatarUrl('javascript:alert(1)')).toBe('')
+  expect(localAvatarUrl('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=')).toBe('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=')
+  expect(localAvatarUrl('./assets/default.svg')).toBe('./assets/default.svg')
+})

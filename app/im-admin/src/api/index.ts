@@ -7,13 +7,21 @@ import { ElMessage } from 'element-plus'
 import router from '../router'
 
 const client = axios.create({
-    baseURL: import.meta.env.PROD ? '' : 'http://172.16.59.253',
+    baseURL: import.meta.env.PROD ? '' : (import.meta.env.VITE_API_BASE_URL || ''),
     timeout: 15000,
     headers: { 'Content-Type': 'application/json' },
 })
 
 function isLoginRequest(url?: string) {
     return url?.split('?')[0] === '/api/auth/login'
+}
+
+function expireSessionAndRedirect() {
+    localStorage.removeItem('token')
+    localStorage.removeItem('user')
+    if (router.currentRoute?.value?.path !== '/login') {
+        router.push('/login')
+    }
 }
 
 // 请求拦截器：自动携带 token
@@ -37,9 +45,7 @@ client.interceptors.response.use(
             const message = body.message || '请求失败'
             ElMessage.error(message)
             if (body.code === 401 && !isLoginRequest(response.config.url)) {
-                localStorage.removeItem('token')
-                localStorage.removeItem('user')
-                router.push('/login')
+                expireSessionAndRedirect()
             }
             const error = new Error(message) as Error & { response?: typeof response }
             error.response = { ...response, status: body.code, data: body }
@@ -58,9 +64,7 @@ client.interceptors.response.use(
                         break
                     }
                     ElMessage.error('登录已过期，请重新登录')
-                    localStorage.removeItem('token')
-                    localStorage.removeItem('user')
-                    router.push('/login')
+                    expireSessionAndRedirect()
                     break
                 case 403:
                     ElMessage.error('无权限访问')

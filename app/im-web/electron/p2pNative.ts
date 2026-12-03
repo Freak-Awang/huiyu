@@ -8,6 +8,7 @@ import { P2pSourceStore } from './p2pSources.js'
 import { P2pReceiver, checkDestination, pathExists, uniqueResultPath, verifyResult, type ReceiveManifest } from './p2pReceive.js'
 import { safeP2pRelativePath } from './p2pReceiveSafety.js'
 import { migrateLegacyP2pResults } from './p2pLegacy.js'
+import { DANGEROUS_FILE_OPEN_ERROR, isDangerousExecutablePath } from './fileOpenSafety.js'
 
 interface NativeOptions {
   assertTrusted: (event: IpcMainInvokeEvent) => void
@@ -237,7 +238,10 @@ class NativeClient {
     const path = await this.taskPath(task)
     if (user !== this.userId) throw new Error('账号已切换')
     if (reveal) shell.showItemInFolder(path)
-    else {
+    else if (task.kind !== 'folder' && isDangerousExecutablePath(path)) {
+      shell.showItemInFolder(path)
+      return { success: false, error: DANGEROUS_FILE_OPEN_ERROR, path }
+    } else {
       const error = await shell.openPath(path)
       if (error) return { success: false, error }
     }

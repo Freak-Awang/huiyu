@@ -470,6 +470,13 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
+  const seenReadReceipts = new Map<string, Set<string>>()
+
+  function parseMessageBigInt(value?: string): bigint | null {
+    if (!value || !/^\d+$/.test(value)) return null
+    try { return BigInt(value) } catch { return null }
+  }
+
   function applyReadReceipt(
     convId: string,
     readerId: string,
@@ -481,13 +488,21 @@ export const useChatStore = defineStore('chat', () => {
     if (!Array.isArray(convMessages) || !readerId) return
 
     let changed = false
-    const boundary = Number(lastReadMessageId || Number.MAX_SAFE_INTEGER)
+    const boundary = parseMessageBigInt(lastReadMessageId)
     const readMessageIdSet = readMessageIds?.length ? new Set(readMessageIds) : null
     const nextMessages = convMessages.map((msg) => {
       if (!msg.messageId || msg.senderId === readerId) return msg
       if (readMessageIdSet && !readMessageIdSet.has(msg.messageId)) return msg
-      const messageId = Number(msg.messageId)
-      if (Number.isFinite(boundary) && Number.isFinite(messageId) && messageId > boundary) return msg
+      const messageId = parseMessageBigInt(msg.messageId)
+      if (boundary !== null && messageId !== null && messageId > boundary) return msg
+
+      let readers = seenReadReceipts.get(msg.messageId)
+      if (!readers) {
+        readers = new Set<string>()
+        seenReadReceipts.set(msg.messageId, readers)
+      }
+      if (readers.has(readerId)) return msg
+      readers.add(readerId)
 
       const recipientCount = msg.recipientCount || 0
       const nextReadCount = recipientCount > 0
@@ -583,6 +598,7 @@ export const useChatStore = defineStore('chat', () => {
     unreadCounts.value = new Map()
     mentionUnreadCounts.value = new Map()
     unreadRevisions.clear()
+    seenReadReceipts.clear()
   }
 
   function cancelPendingSync() {

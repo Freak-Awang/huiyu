@@ -72,6 +72,9 @@ jobs:
           EXPECTED_SIGNER_THUMBPRINT: ${{ secrets.WINDOWS_SIGNER_THUMBPRINT }}
           EXPECTED_PUBLISHER: ${{ secrets.WINDOWS_PUBLISHER_NAME }}
         run: |
+          if ([string]::IsNullOrWhiteSpace($env:EXPECTED_SIGNER_THUMBPRINT) -or [string]::IsNullOrWhiteSpace($env:EXPECTED_PUBLISHER)) {
+            throw 'WINDOWS_SIGNER_THUMBPRINT and WINDOWS_PUBLISHER_NAME secrets must be configured'
+          }
           $installer = Get-Item -LiteralPath "release\ArtTalk-Setup-$env:RELEASE_VERSION-x64.exe"
           $application = Get-Item -LiteralPath 'release\win-unpacked\ArtTalk.exe'
           foreach ($file in @($installer, $application)) {

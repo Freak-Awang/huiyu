@@ -14,9 +14,9 @@ case "${MYSQL_DATABASE}:${MYSQL_USER}:${MYSQL_MIGRATION_USER}" in
     ;;
 esac
 
-migration_password=$(printf '%s' "${MYSQL_MIGRATION_PASSWORD}" | sed "s/'/''/g")
+migration_password=$(printf '%s' "${MYSQL_MIGRATION_PASSWORD}" | sed 's/\\/\\\\/g; s/'\''/'\'''\''/g')
 
-mysql --protocol=socket -uroot -p"${MYSQL_ROOT_PASSWORD}" <<SQL
+MYSQL_PWD="${MYSQL_ROOT_PASSWORD}" mysql --protocol=socket -uroot <<SQL
 REVOKE ALL PRIVILEGES, GRANT OPTION FROM '${MYSQL_USER}'@'%';
 GRANT SELECT, INSERT, UPDATE, DELETE ON \`${MYSQL_DATABASE}\`.* TO '${MYSQL_USER}'@'%';
 

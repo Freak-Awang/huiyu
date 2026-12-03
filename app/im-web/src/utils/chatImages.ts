@@ -5,17 +5,19 @@ import { attachmentKey, readLocalAttachment, writeLocalAttachment } from './loca
 
 export function imageSource(content: string) {
   let url = content
-  let fileId = ''
+  let rawFileId = ''
   let expiresAt: string | undefined
   try {
     const parsed = JSON.parse(content)
     if (parsed && typeof parsed === 'object') {
       url = typeof parsed.url === 'string' ? parsed.url : ''
-      fileId = String(parsed.fileId || '')
+      rawFileId = parsed.fileId != null ? String(parsed.fileId).trim() : ''
       expiresAt = typeof parsed.expiresAt === 'string' ? parsed.expiresAt : undefined
     }
   } catch { /* Older messages contain raw URLs. */ }
-  return { fileId: fileId || extractFileDownloadId(url), fallback: url, expiresAt }
+  const normalizedId = /^\d+$/.test(rawFileId) ? rawFileId : ''
+  // Never pass untrusted arbitrary URLs (e.g. file:// or external http(s)://) to <img :src>.
+  return { fileId: normalizedId || extractFileDownloadId(url), fallback: '', expiresAt }
 }
 
 const pending = new Map<string, Promise<Blob>>()

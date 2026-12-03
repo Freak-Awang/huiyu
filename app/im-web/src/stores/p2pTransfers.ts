@@ -92,6 +92,8 @@ interface PeerRuntime {
   channel?: RTCDataChannel
   pendingCandidates: RTCIceCandidateInit[]
   receiveChain: Promise<void>
+  queuedBytes: number
+  queuedFrames: number
   ackOffsets: Map<number, number>
   fileResults: Map<number, 'ok' | 'failed'>
   sending: boolean
@@ -412,6 +414,11 @@ export const useP2pTransferStore = defineStore('p2pTransfers', () => {
           }
           if (epoch !== accountEpoch || manager !== socket) return
           await registerSource(source)
+          const latestState = states.value[source.transferId]
+          if (latestState?.direction === 'send' && latestState.status === 'paused'
+            && latestState.pauseReason === 'network' && latestState.desiredState === 'running') {
+            setState(source.transferId, { status: 'waiting', pauseReason: undefined, error: undefined })
+          }
         } catch (error) {
           if (epoch === accountEpoch && manager === socket) setState(source.transferId, { status: 'unavailable', pauseReason: 'error', error: readableError(error) })
         }
@@ -768,6 +775,8 @@ export const useP2pTransferStore = defineStore('p2pTransfers', () => {
       manifestLength: 0,
       startedAt: Date.now(), lastProgressAt: Date.now(), lastPeerAt: Date.now(), lastPingAt: 0,
       lastProgressReportAt: 0,
+      queuedBytes: 0,
+      queuedFrames: 0,
     })
     pc.onicecandidate = (event) => {
       if (event.candidate && isCurrent(runtime)) {
@@ -832,8 +841,28 @@ export const useP2pTransferStore = defineStore('p2pTransfers', () => {
         } catch { failRuntime(runtime, new Error('收到无效的传输控制数据')); return }
       }
       if (runtime.role === 'receiver') {
+        const frameBytes = typeof event.data === 'string'
+          ? event.data.length * 2
+          : event.data instanceof ArrayBuffer
+            ? event.data.byteLength
+            : ArrayBuffer.isView(event.data)
+              ? event.data.byteLength
+              : 0
+        runtime.queuedBytes += frameBytes
+        runtime.queuedFrames += 1
+        if (runtime.queuedBytes > 16 * 1024 * 1024 || runtime.queuedFrames > 512) {
+          failRuntime(runtime, new Error('接收缓冲超限，连接已中止'))
+          return
+        }
         runtime.receiveChain = runtime.receiveChain
-          .then(() => handleReceiverData(runtime, event.data))
+          .then(async () => {
+            try {
+              await handleReceiverData(runtime, event.data)
+            } finally {
+              runtime.queuedBytes = Math.max(0, runtime.queuedBytes - frameBytes)
+              runtime.queuedFrames = Math.max(0, runtime.queuedFrames - 1)
+            }
+          })
           .catch((error) => failRuntime(runtime, error))
       } else {
         void handleSourceControl(runtime, event.data).catch((error) => failRuntime(runtime, error))
@@ -1076,7 +1105,9 @@ export const useP2pTransferStore = defineStore('p2pTransfers', () => {
       runtime.lastProgressAt = Date.now()
       setState(runtime.transferId, { completedFiles: Number(control.index) + 1 })
     } else if (control.type === 'completed') {
+      const expectedFiles = sources.get(runtime.transferId)?.source.manifest.files.length ?? 0
       if (!runtime.sending && states.value[runtime.transferId]?.status === 'connecting') return
+      if (runtime.fileResults.size < expectedFiles) return
       setState(runtime.transferId, {
         status: 'completed', progress: 1,
         transferredBytes: states.value[runtime.transferId]?.totalBytes || 0,

@@ -10,8 +10,12 @@ RUN mvn package -DskipTests -B
 
 FROM eclipse-temurin:17-jre-alpine
 WORKDIR /app
-COPY --from=build /app/im-server/target/*.jar app.jar
-RUN apk add --no-cache curl \
-    && mkdir -p /app/upload
+RUN addgroup -g 1000 app \
+    && adduser -u 1000 -G app -S -D -H app \
+    && apk add --no-cache curl xdelta3 \
+    && mkdir -p /app/upload /app/updates \
+    && chown -R app:app /app
+COPY --from=build --chown=app:app /app/im-server/target/im-server-*.jar app.jar
+USER app
 EXPOSE 8080
 ENTRYPOINT ["java", "-jar", "app.jar"]

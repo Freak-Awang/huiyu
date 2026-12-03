@@ -11,21 +11,13 @@ export async function copyMessageText(text: string) {
 }
 
 export async function messageImageBlob(message: Message): Promise<Blob> {
-  const { fileId, fallback: url } = imageSource(message.content)
-  if (fileId) {
-    try { return await readChatImage(fileId) }
-    catch (error) {
-      if (isExpiredDownload(error)) throw new Error('图片已过期，请发送方重发')
-      throw error
-    }
+  const { fileId } = imageSource(message.content)
+  if (!fileId) throw new Error('图片地址无效或图片已不可用')
+  try { return await readChatImage(fileId) }
+  catch (error) {
+    if (isExpiredDownload(error)) throw new Error('图片已过期，请发送方重发')
+    throw error
   }
-  const safe = safeHttpUrl(url)
-  if (!safe) throw new Error('图片地址无效或图片已不可用')
-  const result = await fetch(safe, { credentials: 'omit', referrerPolicy: 'no-referrer' })
-  if (!result.ok) throw new Error('图片下载失败')
-  const blob = await result.blob()
-  if (!/^image\/(png|jpeg|gif|webp|bmp)$/.test(blob.type)) throw new Error('图片格式不支持')
-  return blob
 }
 
 export async function copyMessageImage(message: Message) {

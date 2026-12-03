@@ -112,8 +112,11 @@ async function handleLogin() {
     }
     ElMessage.success('登录成功')
     router.push('/')
-  } catch {
-    // error handled by interceptor
+  } catch (error) {
+    // 非接口拦截器抛出的客户端校验错误（如非管理员角色拒绝登录）需显式提示
+    if (error instanceof Error && !(error as { response?: unknown }).response && error.message) {
+      ElMessage.error(error.message)
+    }
   } finally {
     loading.value = false
   }

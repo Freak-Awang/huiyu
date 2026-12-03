@@ -354,7 +354,11 @@ async function fetchData() {
     tableData.value = data.records ?? data.data ?? []
     total.value = data.total ?? 0
     const lastPage = Math.max(1, Math.ceil(total.value / pageSize.value))
-    if (currentPage.value > lastPage) currentPage.value = lastPage
+    if (currentPage.value > lastPage) {
+      currentPage.value = lastPage
+      fetchData()
+      return
+    }
   } catch {
     if (currentRequest === requestId) loadError.value = true
   } finally {
@@ -381,6 +385,7 @@ function handleAdd() {
   isEdit.value = false
   loadDeptTree()
   dialogVisible.value = true
+  formRef.value?.clearValidate()
 }
 
 function handleEdit(row: UserRecord) {
@@ -396,6 +401,7 @@ function handleEdit(row: UserRecord) {
   form.deptId = row.deptId
   form.status = row.status
   dialogVisible.value = true
+  formRef.value?.clearValidate()
 }
 
 function handleResetPassword(row: UserRecord) {

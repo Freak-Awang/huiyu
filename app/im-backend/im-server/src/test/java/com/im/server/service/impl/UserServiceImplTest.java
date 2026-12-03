@@ -66,9 +66,7 @@ class UserServiceImplTest {
         UserProfileVO saved = userService.updateProfile(10L, "张三", "a@example.com", "13800138000", "  保持专注  ");
 
         assertThat(saved.getSignature()).isEqualTo("保持专注"); // trim 后
-        ArgumentCaptor<SysUser> captor = ArgumentCaptor.forClass(SysUser.class);
-        verify(userMapper).updateById(captor.capture());
-        assertThat(captor.getValue().getSignature()).isEqualTo("保持专注");
+        verify(userMapper).update(org.mockito.ArgumentMatchers.isNull(), any());
     }
 
     /**
