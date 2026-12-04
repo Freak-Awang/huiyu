@@ -7,10 +7,13 @@ import { toServerUrl } from '../config/runtime'
 import { normalizeChatTime } from '../utils/chatTime'
 import type { AxiosProgressEvent } from 'axios'
 
+export type ConversationListState = 'NORMAL' | 'UNREAD' | 'HIDDEN'
+
 /**
  * 会话（聊天）实体：表示一个单聊或群聊会话。
  */
 export interface Conversation {
+  listState?: ConversationListState
   /** 会话唯一标识 */
   conversationId: string
   /** 会话类型：单聊或群聊 */
@@ -93,6 +96,7 @@ export interface MessagePreview {
  * 后端返回的原始会话数据结构，字段类型与命名可能不统一，需经 normalizeConversation 转换。
  */
 export interface RawConversation {
+  listState?: ConversationListState
   id?: number | string
   conversationId?: number | string
   type?: number | string
@@ -177,6 +181,7 @@ export function normalizeConversation(raw: RawConversation): Conversation {
 
   return {
     conversationId,
+    listState: raw.listState || 'NORMAL',
     type,
     name: raw.name || '',
     avatar: raw.avatar ? toServerUrl(raw.avatar) : '',
@@ -302,6 +307,10 @@ export function pinConversation(convId: string, pinned: boolean) {
  */
 export function muteConversation(convId: string, muted: boolean) {
   return http.put(`/api/conversations/${convId}/mute`, null, { params: { muted } })
+}
+
+export function setConversationListState(convId: string, state: ConversationListState) {
+  return http.put(`/api/conversations/${convId}/list-state`, null, { params: { state } })
 }
 
 /**

@@ -1,6 +1,7 @@
 package com.im.server.controller;
 
 import com.im.common.dto.ConversationVO;
+import com.im.common.entity.ConversationListState;
 import com.im.common.dto.ConversationMembersRequest;
 import com.im.common.dto.CreateConversationRequest;
 import com.im.common.dto.TransferConversationOwnerRequest;
@@ -186,6 +187,13 @@ public class ConversationController {
                                          @RequestParam boolean muted) {
         Long userId = getCurrentUserId();
         conversationService.muteConversation(conversationId, userId, muted);
+        return Result.ok();
+    }
+
+    @PutMapping("/{id}/list-state")
+    public Result<Void> setListState(@PathVariable("id") Long conversationId,
+                                     @RequestParam("state") ConversationListState state) {
+        conversationService.setListState(conversationId, getCurrentUserId(), state);
         return Result.ok();
     }
 

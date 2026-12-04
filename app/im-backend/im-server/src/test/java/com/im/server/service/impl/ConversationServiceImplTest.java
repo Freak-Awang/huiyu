@@ -5,6 +5,7 @@ import com.im.common.dto.CreateConversationRequest;
 import com.im.common.dto.TransferConversationOwnerRequest;
 import com.im.common.dto.UpdateMemberRoleRequest;
 import com.im.common.entity.ImConversation;
+import com.im.common.entity.ConversationListState;
 import com.im.common.entity.ImConversationMember;
 import com.im.common.entity.ImFile;
 import com.im.common.entity.ImMessage;
@@ -80,6 +81,21 @@ class ConversationServiceImplTest {
 
     @InjectMocks
     private ConversationServiceImpl conversationService;
+
+    @Test
+    void changingRecentListStateRequiresMembershipAndNeverDeletesTheGroup() {
+        assertThatThrownBy(() -> conversationService.setListState(1L, 20L, ConversationListState.HIDDEN))
+                .isInstanceOf(BusinessException.class);
+        verify(conversationMemberMapper, never()).update(eq(null), any());
+
+        ImConversationMember member = new ImConversationMember();
+        member.setId(42L);
+        when(conversationMemberMapper.selectOne(any())).thenReturn(member);
+        conversationService.setListState(1L, 20L, ConversationListState.HIDDEN);
+        verify(conversationMemberMapper).update(eq(null), any());
+        verify(conversationMapper, never()).deleteById(1L);
+        verify(conversationMemberMapper, never()).deleteById(42L);
+    }
 
     @Test
     void dissolvingGroupClearsFileReferencesBeforeDeletingConversation() {

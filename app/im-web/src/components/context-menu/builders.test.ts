@@ -58,13 +58,12 @@ describe('dynamic message menus', () => {
 })
 describe('conversation and identity menus', () => {
   it.each([false, true])('uses natural pin/mute labels for state %s', enabled => {
-    const menu = buildConversationContextMenu(normalizeConversation({ pinned: enabled, muted: enabled }), enabled ? 1 : 0, { read: run, pin: run, mute: run })
+    const menu = buildConversationContextMenu(normalizeConversation({ pinned: enabled, muted: enabled }), enabled ? 1 : 0,
+      { read: run, unread: run, pin: run, mute: run, window: run, delete: run })
     expect(menu.find(item => item.id === 'pin')?.label).toBe(enabled ? '取消置顶' : '置顶')
     expect(menu.find(item => item.id === 'mute')?.label).toBe(enabled ? '取消消息免打扰' : '消息免打扰')
-    expect(ids(menu)).not.toContain('delete')
-    expect(ids(menu)).not.toContain('clear')
-    expect(ids(menu)).not.toContain('window')
-    expect(ids(menu)).not.toContain('unread')
+    expect(ids(menu)).toEqual([enabled ? 'read' : 'unread', 'pin', 'mute', 'window', 'delete'])
+    expect(menu[0]?.label).toBe(enabled ? '标为已读' : '标记未读')
   })
   it.each([
     ['member', 'member', false, false], ['admin', 'member', true, false], ['admin', 'admin', false, false],

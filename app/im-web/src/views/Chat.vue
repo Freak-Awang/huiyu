@@ -10,6 +10,23 @@
     }"
   >
     <DesktopWindowControls />
+    <ConversationWindow v-for="{ popup, conv } in detachedConversations" :key="conv.conversationId"
+      :popup="popup" :conversation="conv" :name="getConversationName(conv)" :avatar="getConversationAvatar(conv)"
+      :user-id="authStore.currentUser?.userId || ''" :dark="settingsStore.general.theme === 'dark'"
+      :draft="conversationDrafts.snapshot(conv.conversationId)" :connected="wsConnected" :send-shortcut="settingsStore.general.sendShortcut"
+      @edit="conversationDrafts.update({ text: $event }, conv.conversationId)" @send="sendTextMessage(conv)" @retry="retryMessage">
+      <template #media="{ msg }">
+        <template v-if="msg.messageType === 'IMAGE'">
+          <span v-if="imageUrlCache.errors.value[imageSource(msg.content).fileId]">{{ imageUrlCache.errors.value[imageSource(msg.content).fileId] }}</span>
+          <img v-else :src="getImageUrl(msg.content)" alt="图片" class="image-bubble" />
+        </template>
+        <FileMessageCard v-else-if="msg.messageType === 'FILE' && parseServerFileContent(msg.content)"
+          :item="serverFileStore.item(msg, authStore.currentUser?.userId || '')" @action="handleServerFileAction(msg, $event)" />
+        <FileMessageCard v-else-if="getP2pInfo(msg.content)" :item="getP2pBubbleItem(msg)" :disabled="isP2pCardDisabled(msg)"
+          :busy="isP2pCardBusy(msg)" @action="handleP2pCardAction(msg, $event)" />
+        <template v-else>{{ getMessagePreviewContent(msg) }}</template>
+      </template>
+    </ConversationWindow>
     <ContextMenu :dark="settingsStore.general.theme === 'dark'" @error="showMenuFeedback($event, true)" />
     <div v-if="menuFeedback" class="menu-feedback" :class="{ error: menuFeedbackError }" role="status">{{ menuFeedback }}</div>
     <MessageActionDialog v-if="forwardMessages.length" mode="forward" :messages="forwardMessages" :conversations="targetConversations" :busy="forwarding"
@@ -151,9 +168,9 @@
                     class="mention-badge"
                   >@我</span>
                   <span
-                    v-if="chatStore.getUnreadCount(conv.conversationId)"
+                    v-if="chatStore.displayUnreadCount(conv)"
                     class="unread-badge"
-                  >{{ chatStore.getUnreadCount(conv.conversationId) }}</span>
+                  >{{ chatStore.displayUnreadCount(conv) }}</span>
                 </div>
               </div>
               <AppIcon :svg="pinIcon" class="pin-icon" label="置顶" />
@@ -194,13 +211,13 @@
                   class="mention-badge"
                 >@我</span>
                 <span
-                  v-if="chatStore.getUnreadCount(conv.conversationId)"
+                  v-if="chatStore.displayUnreadCount(conv)"
                   class="unread-badge"
-                >{{ chatStore.getUnreadCount(conv.conversationId) }}</span>
+                >{{ chatStore.displayUnreadCount(conv) }}</span>
               </div>
             </div>
           </div>
-          <div v-if="chatStore.conversations.length === 0" class="empty-hint">
+          <div v-if="!chatStore.pinnedConversations.length && !chatStore.unpinnedConversations.length" class="empty-hint">
             暂无会话
           </div>
         </div>
@@ -257,9 +274,9 @@
                   class="mention-badge"
                 >@我</span>
                 <span
-                  v-if="chatStore.getUnreadCount(conv.conversationId)"
+                  v-if="chatStore.displayUnreadCount(conv)"
                   class="unread-badge"
-                >{{ chatStore.getUnreadCount(conv.conversationId) }}</span>
+                >{{ chatStore.displayUnreadCount(conv) }}</span>
               </div>
             </div>
           </div>
@@ -1149,6 +1166,8 @@ import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore, type UserInfo } from '../stores/auth'
 import { useChatStore } from '../stores/chat'
+import ConversationWindow from '../components/ConversationWindow.vue'
+import { useConversationWindows } from '../utils/useConversationWindows'
 import { useConversationDrafts, type ConversationDraft } from '../stores/conversationDrafts'
 import { useConversationTyping } from '../stores/conversationTyping'
 import { createMessageSender } from '../utils/messageSender'
@@ -1353,7 +1372,7 @@ async function loadInitialChatData() {
   let lastConversationId = ''
   try { lastConversationId = localStorage.getItem(`linghui.im.lastConversation.${userId}`) || '' } catch { /* Storage is optional. */ }
   const conversation = chatStore.conversations.find((item) => item.conversationId === lastConversationId)
-  if (conversation) await handleSelectConv(conversation)
+  if (conversation && (!conversation.listState || conversation.listState === 'NORMAL')) await handleSelectConv(conversation)
 }
 
 // 展开/折叠部门节点，首次展开时加载该部门用户
@@ -1404,12 +1423,32 @@ const menuFeedback = ref('')
 const menuFeedbackError = ref(false)
 let menuFeedbackTimer: ReturnType<typeof setTimeout> | undefined
 let menuPreviewUrl = ''
+const conversationWindows = useConversationWindows()
+const detachedConversations = computed(() => chatStore.conversations.flatMap(conv => {
+  const popup = conversationWindows.windows.get(conv.conversationId)
+  return popup ? [{ conv, popup }] : []
+}))
+watch(() => authStore.currentUser?.userId, conversationWindows.closeAll, { flush: 'sync' })
+watch(() => chatStore.conversations, conversations => {
+  for (const id of conversationWindows.windows.keys()) {
+    if (!conversations.some(c => c.conversationId === id)) conversationWindows.close(id)
+  }
+})
 const {
   library: messageLibrary, policy: messagePolicy, selecting, selected, selectedMessages,
   forwardMessages, forwarding, showFavorites, targetConversations,
   openMessageMenu, openConversationMenu, openMemberMenu, openUserMenu, openInputMenu,
   toggleSelected, cancelSelection, requestForward, confirmForward, deleteMessages, favoriteMessages, canShare,
 } = useChatContextMenus({
+  openWindow: async conv => {
+    conversationWindows.open(conv.conversationId)
+    await Promise.all([chatStore.restoreListEntry(conv), chatStore.fetchMessages(conv.conversationId)])
+  },
+  deleteConversation: async conv => {
+    if (!window.confirm(`从消息列表删除“${getConversationName(conv)}”？聊天记录将保留，收到新消息时会话会重新出现。`)) return
+    await chatStore.setListState(conv.conversationId, 'HIDDEN')
+    conversationWindows.close(conv.conversationId)
+  },
   input: messageInputRef, reply: startReply, recall: recallCurrentMessage, retry: retryMessage,
   viewImage: viewMenuImage, download: (msg) => handleP2pCardAction(msg, getP2pBubbleItem(msg).status === 'completed' ? 'open' : 'resume'), profile: openUserProfile, chat: startSingleChat,
   mention: mentionFromMenu, role: toggleMemberRole, remove: removeGroupMember, transfer: transferGroupOwner,
@@ -1604,7 +1643,7 @@ watch(transferCenterItems, (items) => {
 }, { deep: true })
 
 const totalUnreadCount = computed(() =>
-  Array.from(chatStore.unreadCounts.values()).reduce((sum, count) => sum + count, 0)
+  chatStore.conversations.reduce((sum, conv) => sum + chatStore.displayUnreadCount(conv), 0)
 )
 const selfPresence = computed(() => presenceStore.getStatus(authStore.currentUser?.userId))
 const selfPresenceLabel = computed(() => presenceStore.getLabel(authStore.currentUser?.userId))
@@ -2781,7 +2820,12 @@ function getImageUrl(content: string): string {
   return fileId ? imageUrlCache.get(fileId) : fallback
 }
 
-watch(() => chatStore.currentMessages.filter(msg => msg.messageType === 'IMAGE').map(msg => imageSource(msg.content).fileId).filter(Boolean),
+const openMessages = computed(() => {
+  const ids = new Set(conversationWindows.windows.keys())
+  if (chatStore.currentConversation) ids.add(chatStore.currentConversation.conversationId)
+  return [...ids].flatMap(id => (chatStore.messages.get(id) || []).filter(msg => !messageLibrary.isDeleted(msg)))
+})
+watch(() => openMessages.value.filter(msg => msg.messageType === 'IMAGE').map(msg => imageSource(msg.content).fileId).filter(Boolean),
   ids => imageUrlCache.retain(ids), { immediate: true })
 watch(() => authStore.currentUser?.userId, () => imageUrlCache.clear(), { flush: 'sync' })
 
@@ -2791,11 +2835,11 @@ function getP2pInfo(content: string): P2pAttachmentContent | null {
 
 // 消息加载/更新后同步服务端持久化的分享状态，让接收方重启后也能看到“已取消/已撤回”
 watch(
-  () => chatStore.currentMessages.map((msg) => `${msg.messageId}:${msg.transferStatus || msg.status}:${msg.content}`).join(','),
+  () => openMessages.value.map((msg) => `${msg.messageId}:${msg.transferStatus || msg.status}:${msg.content}`).join(','),
   () => {
-    void serverFileStore.restore(chatStore.currentMessages, String(authStore.currentUser?.userId || ''))
-    p2pTransferStore.restoreMessageTransfers(chatStore.currentMessages, String(authStore.currentUser?.userId || ''))
-    const transferIds = chatStore.currentMessages
+    void serverFileStore.restore(openMessages.value, String(authStore.currentUser?.userId || ''))
+    p2pTransferStore.restoreMessageTransfers(openMessages.value, String(authStore.currentUser?.userId || ''))
+    const transferIds = openMessages.value
       .map((msg) => getP2pInfo(msg.content)?.transferId)
       .filter((id): id is string => !!id)
     if (transferIds.length) void p2pTransferStore.syncShareStates(transferIds)
@@ -3065,9 +3109,11 @@ function sendTextMessage(
   sendOutgoingMessage(localMessage)
 
   conversationDrafts.clearIfUnchanged(conv.conversationId, draft)
-  closeMentionPicker()
-  closeEmojiPanel()
-  if (chatStore.currentConversation?.conversationId === conv.conversationId) scrollToBottom()
+  if (chatStore.currentConversation?.conversationId === conv.conversationId) {
+    closeMentionPicker()
+    closeEmojiPanel()
+    scrollToBottom()
+  }
   return true
 }
 
@@ -3394,7 +3440,7 @@ async function handleWsMessage(msg: WsMessage) {
       const data = msg.data
       const receivedMessage = normalizeMessage(data)
       typing.removeSender(receivedMessage.conversationId, receivedMessage.senderId)
-      const wasBeingRead = canReadConversation(receivedMessage.conversationId)
+      const wasBeingRead = canReadConversation(receivedMessage.conversationId) || conversationWindows.isBeingRead(receivedMessage.conversationId)
       const duplicate = chatStore.messages.get(receivedMessage.conversationId)?.some((item) => item.messageId === receivedMessage.messageId)
       const receivingUserId = String(authStore.currentUser?.userId ?? '')
       const conv = await chatStore.receiveMessage(
@@ -3570,7 +3616,7 @@ function shouldNotifyMessage(message: Message, conversation: Conversation, wasBe
   const notification = settingsStore.notification
   if (conversation.muted || notification.doNotDisturb || !notification.desktop) return false
   // Rendering the new bubble can move the scroll boundary before the scheduled auto-scroll.
-  if (canReadConversation(message.conversationId) || (wasBeingRead && isChatForeground()
+  if (conversationWindows.isBeingRead(message.conversationId) || canReadConversation(message.conversationId) || (wasBeingRead && isChatForeground()
     && chatStore.currentConversation?.conversationId === message.conversationId)) return false
   if (notification.mentionOnly && !messageMentionsCurrentUser(message)) return false
   return true

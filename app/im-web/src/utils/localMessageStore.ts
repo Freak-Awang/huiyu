@@ -20,6 +20,15 @@ export interface LocalMessageStats {
   cacheSize: number
 }
 
+/** Electron IPC requires plain objects, including nested fields from reactive chat rows. */
+export function snapshotLocalMessage(message: Message): Message {
+  return {
+    ...message,
+    mentions: message.mentions?.map(mention => ({ ...mention })),
+    replyTo: message.replyTo && { ...message.replyTo },
+  }
+}
+
 /**
  * 保存消息到本地加密缓存
  * @param message - 消息对象
@@ -31,7 +40,7 @@ export async function upsertLocalMessage(message: Message, userId = getLocalMess
       if (required) throw new Error('无法确定本机消息所属账号')
       return
     }
-    if (!await getDesktop().upsertMessage(userId, message)) throw new Error('本机消息保存失败')
+    if (!await getDesktop().upsertMessage(userId, snapshotLocalMessage(message))) throw new Error('本机消息保存失败')
   } catch (error) {
     if (required) throw error
     console.warn('本地加密消息缓存不可用', error)

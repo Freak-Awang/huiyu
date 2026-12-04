@@ -63,7 +63,7 @@ export function buildMessageContextMenu(context: MessageMenuContext): ContextMen
 }
 
 export function buildConversationContextMenu(conversation: Conversation, unread: number, actions: Partial<Record<'read' | 'unread' | 'pin' | 'mute' | 'window' | 'clear' | 'delete', MenuAction>>): ContextMenuItem[] {
-  return [command(unread ? 'read' : 'unread', unread ? '标为已读' : '标为未读', unread ? actions.read : actions.unread),
+  return [command(unread ? 'read' : 'unread', unread ? '标为已读' : '标记未读', unread ? actions.read : actions.unread),
     command('pin', conversation.pinned ? '取消置顶' : '置顶', actions.pin, { icon: pinIcon }),
     command('mute', conversation.muted ? '取消消息免打扰' : '消息免打扰', actions.mute),
     command('window', '独立窗口打开', actions.window, { separatorBefore: true }),

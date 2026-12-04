@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { normalizeMessage, type Message } from '../api/message'
+import { snapshotLocalMessage } from '../utils/localMessageStore'
 
 export function messageIdentity(message: Pick<Message, 'conversationId' | 'messageId' | 'clientMsgId'>) {
   return `${message.conversationId}:${message.messageId || message.clientMsgId}`
@@ -32,7 +33,7 @@ export const useMessageLibraryStore = defineStore('messageLibrary', () => {
   async function update(action: 'delete' | 'favorite' | 'unfavorite', messages: Message[]) {
     if (!ready.value || !window.imDesktop?.updateMessageLibrary) throw new Error('本机消息存储不可用，请重试')
     const epoch = generation
-    const result = await window.imDesktop.updateMessageLibrary(account, action, messages.map(message => ({ ...message, mentions: message.mentions.map(mention => ({ ...mention })), replyTo: message.replyTo ? { ...message.replyTo } : null })))
+    const result = await window.imDesktop.updateMessageLibrary(account, action, messages.map(snapshotLocalMessage))
     if (epoch !== generation) return
     deleted.value = result.deleted
     favorites.value = result.favorites.map(normalizeMessage)

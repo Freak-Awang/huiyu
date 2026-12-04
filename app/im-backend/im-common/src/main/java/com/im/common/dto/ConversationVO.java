@@ -2,6 +2,7 @@ package com.im.common.dto;
 
 import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 import com.im.common.config.ServerLocalDateTimeSerializer;
+import com.im.common.entity.ConversationListState;
 import lombok.Data;
 
 import java.time.LocalDateTime;
@@ -49,6 +50,8 @@ public class ConversationVO {
     private Integer isPinned; // 是否置顶：0-否，1-是
 
     private Integer isMuted; // 是否免打扰：0-否，1-是
+
+    private ConversationListState listState;
 
     private Integer memberCount; // 会话成员数
 

@@ -10,6 +10,7 @@ vi.mock('../api/index', () => ({ default: {} }))
 vi.mock('../api/conversation', async (original) => ({
   ...await original<typeof import('../api/conversation')>(),
   listConversations: vi.fn(),
+  setConversationListState: vi.fn(),
 }))
 vi.mock('../api/message', async (original) => ({
   ...await original<typeof import('../api/message')>(),
@@ -24,7 +25,7 @@ vi.mock('../utils/localMessageStore', () => ({
 }))
 
 import { useChatStore } from './chat'
-import { listConversations } from '../api/conversation'
+import { listConversations, setConversationListState } from '../api/conversation'
 import { getPendingMessages, acknowledgeMessage, markRead, getMessages, normalizeMessage } from '../api/message'
 import { upsertLocalMessage, listLocalMessages } from '../utils/localMessageStore'
 
@@ -75,6 +76,43 @@ function conversation(): Conversation {
 
 describe('ChatStore historical message merge', () => {
   beforeEach(() => setActivePinia(createPinia()))
+
+  it('retains a manual reminder across receipts and a stale list refresh until the user opens the chat', async () => {
+    const store = useChatStore()
+    const conv = conversation()
+    store.conversations.push(conv)
+    let finish!: (value: Awaited<ReturnType<typeof listConversations>>) => void
+    vi.mocked(listConversations).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const refresh = store.fetchConversations()
+    await store.setListState(conv.conversationId, 'UNREAD')
+    await store.markAsRead(conv.conversationId, 'latest')
+    finish({ data: [conversation()] } as never)
+    await refresh
+    expect(store.displayUnreadCount(store.conversations[0]!)).toBe(1)
+    expect(store.getUnreadCount(conv.conversationId)).toBe(0)
+    await store.selectConversation(conv.conversationId)
+    expect(store.displayUnreadCount(store.conversations[0]!)).toBe(0)
+  })
+
+  it('hides only the target until a new message, while retaining the group and message history', async () => {
+    const store = useChatStore()
+    const conv: Conversation = { ...conversation(), type: 'GROUP', pinned: true }
+    store.conversations.push(conv, { ...conversation(), conversationId: 'other' })
+    store.currentConversation = store.conversations[1]!
+    const old = message('100', '2026-07-30T09:00:00Z')
+    store.addMessage(old)
+    await store.setListState(conv.conversationId, 'HIDDEN')
+    expect(store.pinnedConversations).toEqual([])
+    expect(store.currentConversation?.conversationId).toBe('other')
+    expect(store.messages.get(conv.conversationId)).toHaveLength(1)
+    await store.receiveMessage(old)
+    expect(store.pinnedConversations).toHaveLength(0)
+    await store.receiveMessage(message('101', '2026-07-30T11:00:00Z'))
+    expect(store.pinnedConversations).toHaveLength(1)
+    vi.mocked(setConversationListState).mockRejectedValueOnce(new Error('offline'))
+    await expect(store.setListState(conv.conversationId, 'HIDDEN')).rejects.toThrow('offline')
+    expect(store.pinnedConversations).toHaveLength(1)
+  })
 
   it('updates group FILE unread, preview, time and ordering once across repeated pushes and history', async () => {
     const store = useChatStore()

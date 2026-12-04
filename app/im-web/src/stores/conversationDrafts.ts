@@ -107,6 +107,7 @@ export function useConversationDrafts(userId: Ref<string>, conversationId: Ref<s
   }, { immediate: true, flush: 'sync' })
 
   return {
+    update,
     text: computed({ get: () => getDraft().text, set: (text: string) => update({ text }) }),
     mentions: computed({ get: () => getDraft().mentions, set: (mentions: MessageMention[]) => update({ mentions }) }),
     replyTo: computed({ get: () => getDraft().replyTo, set: (replyTo: MessageReply | null) => update({ replyTo }) }),

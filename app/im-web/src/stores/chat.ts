@@ -8,6 +8,8 @@ import { preserveReceivedImage } from '../utils/chatImages'
 import {
   getConversation,
   listConversations,
+  setConversationListState,
+  type ConversationListState,
   type Conversation,
   type MessagePreview,
 } from '../api/conversation'
@@ -50,6 +52,7 @@ export const useChatStore = defineStore('chat', () => {
   let generation = 0
   let pendingSync: Promise<void> | null = null
   const unreadRevisions = new Map<string, number>()
+  const listStateRevisions = new Map<string, number>()
   const touchUnread = (id: string) => unreadRevisions.set(id, (unreadRevisions.get(id) || 0) + 1)
 
   const currentMessages = computed(() => {
@@ -58,19 +61,26 @@ export const useChatStore = defineStore('chat', () => {
   })
 
   const pinnedConversations = computed(() =>
-    conversations.value.filter((c) => c.pinned)
+    conversations.value.filter((c) => c.pinned && c.listState !== 'HIDDEN')
   )
 
   const unpinnedConversations = computed(() =>
-    conversations.value.filter((c) => !c.pinned)
+    conversations.value.filter((c) => !c.pinned && c.listState !== 'HIDDEN')
   )
 
   /** 拉取会话列表并同步未读数、用户资料快照 */
   async function fetchConversations() {
     const epoch = generation
     const revisions = new Map(unreadRevisions)
+    const stateRevisions = new Map(listStateRevisions)
     const res = await listConversations()
     if (epoch !== generation) return
+    const previous = new Map(conversations.value.map(c => [c.conversationId, c]))
+    for (const c of res.data) {
+      if (stateRevisions.get(c.conversationId) !== listStateRevisions.get(c.conversationId)) {
+        c.listState = previous.get(c.conversationId)?.listState
+      }
+    }
     conversations.value = res.data
     res.data.forEach(seedConversationProfiles)
     for (const conv of res.data) {
@@ -97,7 +107,30 @@ export const useChatStore = defineStore('chat', () => {
     const conv = conversations.value.find((c) => c.conversationId === convId)
     if (!conv) return
     currentConversation.value = conv
-    await fetchMessages(convId)
+    await Promise.all([restoreListEntry(conv), fetchMessages(convId)])
+  }
+
+  function applyListState(conv: Conversation, state: ConversationListState) {
+    conv.listState = state
+    listStateRevisions.set(conv.conversationId, (listStateRevisions.get(conv.conversationId) || 0) + 1)
+  }
+
+  async function setListState(convId: string, state: ConversationListState) {
+    const epoch = generation
+    await setConversationListState(convId, state)
+    if (generation !== epoch) return
+    const conv = conversations.value.find(c => c.conversationId === convId)
+    if (conv) applyListState(conv, state)
+    if (state === 'HIDDEN' && currentConversation.value?.conversationId === convId) currentConversation.value = null
+  }
+
+  function restoreListEntry(conv: Conversation) {
+    if (conv.listState && conv.listState !== 'NORMAL') return setListState(conv.conversationId, 'NORMAL')
+  }
+
+  function displayUnreadCount(conv: Conversation) {
+    if (conv.listState === 'HIDDEN') return 0
+    return Math.max(getUnreadCount(conv.conversationId), conv.listState === 'UNREAD' ? 1 : 0)
   }
 
   /**
@@ -128,9 +161,13 @@ export const useChatStore = defineStore('chat', () => {
    */
   async function refreshConversation(convId: string): Promise<Conversation | null> {
     const epoch = generation
+    const revision = listStateRevisions.get(convId)
     try {
       const res = await getConversation(convId)
       if (epoch !== generation) return null
+      if (revision !== listStateRevisions.get(convId)) {
+        res.data.listState = conversations.value.find(c => c.conversationId === convId)?.listState
+      }
       upsertConversation(res.data)
       return res.data
     } catch {
@@ -393,6 +430,7 @@ export const useChatStore = defineStore('chat', () => {
       (msg.clientMsgId && item.clientMsgId === msg.clientMsgId),
     )
     addMessage(msg)
+    if (conv?.listState === 'HIDDEN' && !duplicate && msg.messageId) applyListState(conv, 'NORMAL')
     preserveReceivedImage(msg)
     const isOwnMessage = !!currentUserId && msg.senderId === currentUserId
     if (countAsUnread && !isOwnMessage && !duplicate) {
@@ -556,10 +594,15 @@ export const useChatStore = defineStore('chat', () => {
     for (const [, convMessages] of messages.value) {
       const msg = convMessages.find((m) => m.clientMsgId === clientMsgId)
       if (msg) {
+        const firstAck = !msg.messageId && !!serverMsgId
         msg.messageId = String(serverMsgId || msg.messageId || '')
         if (msg.status === 'RECALLED' && status !== 'RECALLED') return
         msg.status = status
         updateConversationLastMessage(msg, true)
+        if (firstAck) {
+          const conv = conversations.value.find(c => c.conversationId === msg.conversationId)
+          if (conv?.listState === 'HIDDEN') applyListState(conv, 'NORMAL')
+        }
         void upsertLocalMessage(msg)
         break
       }
@@ -598,6 +641,7 @@ export const useChatStore = defineStore('chat', () => {
     unreadCounts.value = new Map()
     mentionUnreadCounts.value = new Map()
     unreadRevisions.clear()
+    listStateRevisions.clear()
     seenReadReceipts.clear()
   }
 
@@ -643,6 +687,9 @@ export const useChatStore = defineStore('chat', () => {
     applyReadReceipts,
     applyReadReceipt,
     getUnreadCount,
+    displayUnreadCount,
+    setListState,
+    restoreListEntry,
     getMentionUnreadCount,
     updateMessageStatus,
     setMessageStatus,

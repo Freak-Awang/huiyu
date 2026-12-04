@@ -1,6 +1,8 @@
 package com.im.server.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
+import com.im.common.entity.ConversationListState;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -229,6 +231,10 @@ public class MessageServiceImpl implements MessageService {
         }
         // Delivery rows are created synchronously so unread counts and pending-message replay stay consistent.
         createDeliveryRows(message);
+        conversationMemberMapper.update(null, new UpdateWrapper<ImConversationMember>()
+                .eq("conversation_id", message.getConversationId())
+                .eq("list_state", ConversationListState.HIDDEN.name())
+                .set("list_state", ConversationListState.NORMAL.name()));
 
         ImConversation conversation = conversationMapper.selectById(request.getConversationId());
         if (conversation != null) {

@@ -142,10 +142,25 @@ function isAllowedPackagedFileUrl(value: string) {
 }
 
 function hardenRendererWindow(window: BrowserWindow) {
-  window.webContents.setWindowOpenHandler(({ url }) => {
+  window.webContents.setWindowOpenHandler(({ url, frameName, features, referrer }) => {
+    // The main renderer mounts a Vue pane into this empty document. The child
+    // never boots the application or gets access to privileged main-window IPC.
+    if (url === 'about:blank' && /^arttalk-conversation-\d{1,20}$/.test(frameName)
+      && !features && isTrustedRendererUrl(window.webContents.getURL()) && (!referrer.url || isTrustedRendererUrl(referrer.url))) {
+      return { action: 'allow', overrideBrowserWindowOptions: {
+        width: 680, height: 600, minWidth: 380, minHeight: 360, frame: true,
+        resizable: true, maximizable: true, autoHideMenuBar: true, icon: appIconPath(),
+        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, preload: undefined },
+      } }
+    }
     const safeUrl = safeExternalUrl(url)
     if (safeUrl) void shell.openExternal(safeUrl).catch(() => undefined)
     return { action: 'deny' }
+  })
+  window.webContents.on('did-create-window', child => {
+    child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    child.webContents.on('will-frame-navigate', event => event.preventDefault())
+    child.webContents.on('will-attach-webview', event => event.preventDefault())
   })
   window.webContents.on('will-navigate', (event, url) => {
     if (!isTrustedRendererUrl(url)) event.preventDefault()

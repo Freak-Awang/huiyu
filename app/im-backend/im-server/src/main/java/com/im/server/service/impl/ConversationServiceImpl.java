@@ -1,6 +1,7 @@
 package com.im.server.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -12,6 +13,7 @@ import com.im.common.dto.TransferConversationOwnerRequest;
 import com.im.common.dto.UpdateConversationSettingsRequest;
 import com.im.common.dto.UpdateMemberRoleRequest;
 import com.im.common.entity.ImConversation;
+import com.im.common.entity.ConversationListState;
 import com.im.common.entity.ImConversationMember;
 import com.im.common.entity.ImFile;
 import com.im.common.entity.ImMessage;
@@ -452,6 +454,13 @@ public class ConversationServiceImpl implements ConversationService {
     }
 
     @Override
+    public void setListState(Long conversationId, Long userId, ConversationListState state) {
+        ImConversationMember member = getMemberOrThrow(conversationId, userId, "Not a member of this conversation");
+        conversationMemberMapper.update(null, new UpdateWrapper<ImConversationMember>()
+                .eq("id", member.getId()).set("list_state", state.name()));
+    }
+
+    @Override
     @Transactional
     public ConversationVO updateSettings(Long conversationId, Long operatorId, UpdateConversationSettingsRequest request) {
         // 群资料属于共享状态，只有 owner/admin 能修改，并通过 conversation update 推送刷新在线成员。
@@ -719,6 +728,8 @@ public class ConversationServiceImpl implements ConversationService {
                         .eq(ImConversationMember::getUserId, userId));
         vo.setIsPinned(selfMember != null ? selfMember.getIsPinned() : 0);
         vo.setIsMuted(selfMember != null && selfMember.getIsMuted() != null ? selfMember.getIsMuted() : 0);
+        vo.setListState(selfMember != null && selfMember.getListState() != null
+                ? selfMember.getListState() : ConversationListState.NORMAL);
         if (selfMember != null && conversation.getType() != null && conversation.getType() == 2) {
             LocalDateTime since = selfMember.getLastReadTime() != null
                     ? selfMember.getLastReadTime()

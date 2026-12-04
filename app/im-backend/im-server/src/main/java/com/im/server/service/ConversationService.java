@@ -1,5 +1,7 @@
 package com.im.server.service;
 
+import com.im.common.entity.ConversationListState;
+
 import com.im.common.dto.ConversationVO;
 import com.im.common.dto.CreateConversationRequest;
 import com.im.common.dto.TransferConversationOwnerRequest;
@@ -65,6 +67,8 @@ public interface ConversationService {
      * @param muted 是否静音
      */
     void muteConversation(Long conversationId, Long userId, boolean muted);
+
+    void setListState(Long conversationId, Long userId, ConversationListState state);
 
     /**
      * 更新群聊设置（名称、公告等）。

@@ -17,6 +17,8 @@ import { parseP2pAttachmentContent } from '../../utils/p2pProtocol'
 import type { EmojiComposerHandle } from '../../features/emoji/types'
 
 interface ChatMenuActions {
+  openWindow: (conversation: Conversation) => Promise<void>
+  deleteConversation: (conversation: Conversation) => Promise<void>
   input: Ref<EmojiComposerHandle | null>
   reply: (message: Message) => void
   recall: (message: Message) => Promise<void>
@@ -153,10 +155,18 @@ export function useChatContextMenus(actions: ChatMenuActions) {
   }
   function openConversationMenu(event: MouseEvent, conversation: Conversation) {
     const id = conversation.conversationId
+    const account = userId()
     openContextMenu(event, () => {
-      const current = chat.conversations.find(item => item.conversationId === id) || conversation
-      return buildConversationContextMenu(current, chat.getUnreadCount(id), {
-        read: async () => { if (!await chat.markAsRead(id)) throw new Error('标为已读失败，请重试') },
+      const current = chat.conversations.find(item => item.conversationId === id)
+      if (!current || userId() !== account) return []
+      return buildConversationContextMenu(current, chat.displayUnreadCount(current), {
+        read: async () => {
+          if (chat.getUnreadCount(id) && !await chat.markAsRead(id)) throw new Error('标为已读失败，请重试')
+          if (current.listState === 'UNREAD' && userId() === account) await chat.setListState(id, 'NORMAL')
+        },
+        unread: () => chat.setListState(id, 'UNREAD'),
+        window: () => actions.openWindow(current),
+        delete: current.listState !== 'HIDDEN' ? () => actions.deleteConversation(current) : undefined,
         pin: async () => { const pinned = !current.pinned; await pinConversation(id, pinned); const updated = chat.conversations.find(item => item.conversationId === id); if (updated) updated.pinned = pinned },
         mute: async () => { const muted = !current.muted; await muteConversation(id, muted); const updated = chat.conversations.find(item => item.conversationId === id); if (updated) updated.muted = muted },
       })
